@@ -851,10 +851,11 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       width: "820px",
       destroyCallback: () => {
         this.managerDialog = null;
+        if (dialogRoot) this.uiRoots.delete(dialogRoot);
       }
     });
-    const root = this.managerDialog.element.querySelector(".spd-dialog-root");
-    this.mountManagerUI(root);
+    const dialogRoot = this.managerDialog.element.querySelector(".spd-dialog-root");
+    this.mountManagerUI(dialogRoot);
   }
   managerHtml() {
     const t = this.i18n;

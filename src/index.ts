@@ -298,10 +298,11 @@ export default class PrivateDuckPlugin extends Plugin {
       width: "820px",
       destroyCallback: () => {
         this.managerDialog = null;
+        if (dialogRoot) this.uiRoots.delete(dialogRoot);
       },
     });
-    const root = this.managerDialog.element.querySelector(".spd-dialog-root") as HTMLElement;
-    this.mountManagerUI(root);
+    const dialogRoot = this.managerDialog.element.querySelector(".spd-dialog-root") as HTMLElement;
+    this.mountManagerUI(dialogRoot);
   }
 
   private managerHtml(): string {
