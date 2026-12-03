@@ -444,6 +444,20 @@ export default class PrivateDuckPlugin extends Plugin {
   private managerHtml(compact: boolean): string {
     const t = this.i18n;
     const gear = `<button class="b3-button b3-button--text spd-setting" title="${esc(T(t, "openSetting", "插件设置"))}"><svg><use xlink:href="#iconSettings"></use></svg></button>`;
+    const generate = `<button class="b3-button spd-generate">${esc(T(t, "generate", "生成新别名"))}</button>`;
+    // 头部右侧：窄栏只有齿轮；完整布局把「刷新账户」「生成新别名」放在这里
+    const headerRight = compact
+      ? gear
+      : `<div class="spd-header-actions">${gear}
+        <button class="b3-button b3-button--outline spd-refresh-stats">${esc(T(t, "refreshStats", "刷新账户"))}</button>
+        ${generate}
+      </div>`;
+    // 窄栏里生成按钮单独占一行，旁边是「展开」
+    const primaryRow = compact
+      ? `<div class="spd-primary">${generate}
+        <button class="b3-button b3-button--outline spd-expand" title="${esc(T(t, "expandTip", "在标签页中打开完整面板（可编辑备注、启停、导入导出）"))}">${esc(T(t, "expand", "展开"))}</button>
+      </div>`
+      : "";
     const tools = compact
       ? ""
       : `<button class="b3-button b3-button--outline spd-import">${esc(T(t, "import", "导入"))}</button>
@@ -455,22 +469,9 @@ export default class PrivateDuckPlugin extends Plugin {
           <span class="spd-username"></span>
           <span class="spd-stats b3-typography"></span>
         </div>
-        ${
-          compact
-            ? gear
-            : `<div class="spd-header-actions">${gear}
-          <button class="b3-button b3-button--outline spd-refresh-stats">${esc(T(t, "refreshStats", "刷新账户"))}</button>
-          <button class="b3-button spd-generate">${esc(T(t, "generate", "生成新别名"))}</button></div>`
-        }
+        ${headerRight}
       </div>
-      ${
-        compact
-          ? `<div class="spd-primary">
-        <button class="b3-button spd-generate">${esc(T(t, "generate", "生成新别名"))}</button>
-        <button class="b3-button b3-button--outline spd-expand" title="${esc(T(t, "expandTip", "在标签页中打开完整面板（可编辑备注、启停、导入导出）"))}">${esc(T(t, "expand", "展开"))}</button>
-      </div>`
-          : ""
-      }
+      ${primaryRow}
       <div class="spd-toolbar">
         <input class="b3-text-field spd-search" placeholder="${esc(T(t, "searchTip", "搜索别名 / 备注 / 标签"))}">
         <select class="b3-select spd-filter">

@@ -111,19 +111,29 @@
   opacity: 0.6;
 }
 
-/* 窄栏里的单行样式：状态点 + 地址（+一行备注/标签）+ 复制 */
+/* 侧栏里的紧凑行（只出现在 Dock 面板）：状态点 + 地址（+一行备注/标签）+ 复制 */
 .spd-row--compact {
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
+  gap: 6px;
+  padding: 3px 8px;
 }
 
 .spd-row--compact .spd-dot {
   margin-top: 0;
 }
 
+.spd-row--compact .spd-main {
+  gap: 1px;
+}
+
 .spd-row--compact .spd-addr {
   font-size: 12px;
+  line-height: 16px;
+}
+
+.spd-row--compact .spd-meta {
+  font-size: 11px;
+  line-height: 14px;
 }
 
 .spd-dot {
@@ -292,24 +302,6 @@
 
 .spd-dock-host .spd-username {
   font-size: 13px;
-}
-
-.spd-dock-host .spd-row--compact {
-  gap: 6px;
-  padding: 3px 8px;
-}
-
-.spd-dock-host .spd-row--compact .spd-main {
-  gap: 1px;
-}
-
-.spd-dock-host .spd-row--compact .spd-addr {
-  line-height: 16px;
-}
-
-.spd-dock-host .spd-row--compact .spd-meta {
-  font-size: 11px;
-  line-height: 14px;
 }
 
 /* 登录入口：有富余时垂直居中，高度不够时贴顶、不会被裁掉 */
