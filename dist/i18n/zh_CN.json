@@ -22,6 +22,7 @@
   "loginOrToken": "或者直接粘贴 Token：",
   "loginOk": "登录成功",
   "managerTitle": "🦆 Duck 地址管理",
+  "dockTitle": "Duck 地址管理",
   "loadingStats": "统计加载中…",
   "refreshStats": "刷新账户",
   "generate": "生成新别名",

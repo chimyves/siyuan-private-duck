@@ -598,10 +598,14 @@ function fmtTime(ts) {
     return String(ts);
   }
 }
+const DUCK_ICON_SVG = `<symbol id="iconSpdDuck" viewBox="0 0 32 32">
+<path fill-rule="evenodd" d="M20.5 3.5a7.5 7.5 0 1 0 2.9 14.42c.9-.36 1.93-.28 2.74.24l3.76 2.44c.66.4 1.5-.1 1.5-.9V13c0-.55-.45-1-1-1h-2.9A7.5 7.5 0 0 0 20.5 3.5zM22.6 7.9a1.7 1.7 0 1 1 0 3.4 1.7 1.7 0 0 1 0-3.4zM4.5 28.5c0-5.2 5.4-9 12-9 2.5 0 4.8.6 6.7 1.6-1.1.9-1.8 2.2-1.8 3.7v3.7z"/>
+</symbol>`;
 class PrivateDuckPlugin extends siyuan.Plugin {
   constructor() {
     super(...arguments);
     this.managerDialog = null;
+    this.uiRoots = /* @__PURE__ */ new Set();
     this.searchKeyword = "";
     this.filterMode = "all";
     this.searchTimer = null;
@@ -620,6 +624,28 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       langText: T(this.i18n, "cmdGenerate", "生成新 Duck 别名并复制"),
       callback: () => this.generateAndCopy()
     });
+    const fe = siyuan.getFrontend();
+    if (fe === "desktop" || fe === "desktop-window") {
+      this.addIcons(DUCK_ICON_SVG);
+      let dockEl = null;
+      this.addDock({
+        type: "spd-dock",
+        config: {
+          position: "LeftTop",
+          size: { width: 280, height: 200 },
+          icon: "#iconSpdDuck",
+          title: T(this.i18n, "dockTitle", "Duck 地址管理")
+        },
+        data: {},
+        init: (custom) => {
+          dockEl = custom.element;
+          this.mountManagerUI(custom.element, true);
+        },
+        destroy: () => {
+          if (dockEl) this.uiRoots.delete(dockEl);
+        }
+      });
+    }
     if (this.store.config.mirror.enabled && this.store.config.token) {
       this.mirror.schedule();
     }
@@ -805,6 +831,15 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     dlg.destroy();
     this.mirror.schedule();
   }
+  /** 把管理界面挂载到容器（Dock 面板或对话框），多容器共享同一套渲染 */
+  mountManagerUI(root, dock = false) {
+    root.innerHTML = this.managerHtml();
+    if (dock) root.classList.add("spd-dock-host");
+    this.bindManagerEvents(root);
+    this.uiRoots.add(root);
+    this.refreshHeader();
+    this.renderList();
+  }
   openManager() {
     if (!this.requireApi()) return;
     if (this.managerDialog) {
@@ -812,15 +847,14 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     }
     this.managerDialog = new siyuan.Dialog({
       title: T(this.i18n, "managerTitle", "🦆 Duck 地址管理"),
-      content: this.managerHtml(),
+      content: `<div class="spd-dialog-root"></div>`,
       width: "820px",
       destroyCallback: () => {
         this.managerDialog = null;
       }
     });
-    this.bindManagerEvents(this.managerDialog.element);
-    this.refreshHeader();
-    this.renderList();
+    const root = this.managerDialog.element.querySelector(".spd-dialog-root");
+    this.mountManagerUI(root);
   }
   managerHtml() {
     const t = this.i18n;
@@ -863,7 +897,7 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       this.filterMode = e.target.value;
       this.renderList();
     });
-    q(".spd-generate").addEventListener("click", () => this.generateAndCopy(true));
+    q(".spd-generate").addEventListener("click", () => this.generateAndCopy());
     q(".spd-refresh-stats").addEventListener("click", () => this.refreshHeader(true));
     q(".spd-import").addEventListener("click", () => this.openImport());
     q(".spd-export").addEventListener("click", () => this.exportBackup());
@@ -916,10 +950,18 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     });
   }
   renderList() {
-    if (!this.managerDialog) return;
-    const listEl = this.managerDialog.element.querySelector(".spd-list");
-    const footerEl = this.managerDialog.element.querySelector(".spd-footer");
-    if (!listEl) return;
+    for (const root of [...this.uiRoots]) {
+      if (!root.isConnected) {
+        this.uiRoots.delete(root);
+        continue;
+      }
+      this.renderListInto(root);
+    }
+  }
+  renderListInto(root) {
+    const listEl = root.querySelector(".spd-list");
+    const footerEl = root.querySelector(".spd-footer");
+    if (!listEl || !footerEl) return;
     let records = this.store.addresses;
     if (this.filterMode === "trash") {
       records = records.filter((r) => r.deleted);
@@ -978,11 +1020,10 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     </div>`;
   }
   async refreshHeader(manual = false) {
-    if (!this.managerDialog) return;
+    const targets = [...this.uiRoots].filter((r) => r.isConnected);
+    if (!targets.length) return;
     const client = this.api();
     if (!client) return;
-    const statsEl = this.managerDialog.element.querySelector(".spd-stats");
-    const userEl = this.managerDialog.element.querySelector(".spd-username");
     try {
       const { stats, accessToken } = await client.dashboard();
       if (accessToken && accessToken !== this.store.config.token) {
@@ -991,17 +1032,27 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       if (stats.username && stats.username !== this.store.config.username) {
         await this.store.update((d) => d.config.username = stats.username);
       }
-      userEl.textContent = `${stats.username || this.store.config.username || "-"}@duck.com`;
       const parts = [];
       if (stats.forwarded !== void 0) parts.push(`${T(this.i18n, "statForwarded", "已转发")} ${stats.forwarded}`);
       if (stats.blocked !== void 0) parts.push(`${T(this.i18n, "statBlocked", "已拦截")} ${stats.blocked}`);
       if (stats.trackers !== void 0) parts.push(`${T(this.i18n, "statTrackers", "追踪拦截")} ${stats.trackers}`);
-      statsEl.textContent = parts.join(" · ") || (manual ? T(this.i18n, "noStats", "无统计数据") : T(this.i18n, "loadingStats", "统计加载中…"));
+      const statsText = parts.join(" · ") || (manual ? T(this.i18n, "noStats", "无统计数据") : T(this.i18n, "loadingStats", "统计加载中…"));
+      const userText = `${stats.username || this.store.config.username || "-"}@duck.com`;
+      for (const root of targets) {
+        const statsEl = root.querySelector(".spd-stats");
+        const userEl = root.querySelector(".spd-username");
+        if (statsEl) statsEl.textContent = statsText;
+        if (userEl) userEl.textContent = userText;
+      }
     } catch (e) {
-      statsEl.textContent = `⚠️ ${this.errText(e)}`;
+      const errText = `⚠️ ${this.errText(e)}`;
+      for (const root of targets) {
+        const statsEl = root.querySelector(".spd-stats");
+        if (statsEl) statsEl.textContent = errText;
+      }
     }
   }
-  async generateAndCopy(fromDialog = false) {
+  async generateAndCopy() {
     const client = this.requireApi();
     if (!client) return;
     try {
@@ -1013,7 +1064,7 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       } catch {
         siyuan.showMessage(`✅ ${address}`);
       }
-      if (fromDialog && this.managerDialog) this.renderList();
+      this.renderList();
       this.mirror.schedule();
     } catch (e) {
       siyuan.showMessage(`❌ ${this.errText(e)}`);

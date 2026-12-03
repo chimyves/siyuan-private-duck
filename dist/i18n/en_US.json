@@ -22,6 +22,7 @@
   "loginOrToken": "Or paste a token directly:",
   "loginOk": "Login successful",
   "managerTitle": "🦆 Duck Address Manager",
+  "dockTitle": "Duck Address Manager",
   "loadingStats": "Loading stats…",
   "refreshStats": "Refresh account",
   "generate": "Generate alias",

@@ -150,3 +150,39 @@
 .spd-import .b3-text-field {
   font-family: var(--b3-font-family-code, monospace);
 }
+
+/* 左侧边栏 Dock 面板宿主 */
+.spd-dock-host {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  box-sizing: border-box;
+}
+
+.spd-dock-host .spd-list {
+  flex: 1;
+  max-height: none;
+  min-height: 60px;
+}
+
+.spd-dock-host .spd-username {
+  font-size: 13px;
+}
+
+.spd-dock-host .spd-ops {
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.spd-dock-host .spd-row {
+  flex-wrap: wrap;
+}
+
+.spd-dock-host .spd-inline {
+  flex-direction: column;
+}
+
+.spd-dock-host .spd-inline .spd-tags-input {
+  width: 100%;
+}
