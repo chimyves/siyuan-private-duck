@@ -2,7 +2,7 @@
   "name": "siyuan-private-duck",
   "author": "chimyves",
   "url": "https://github.com/chimyves/siyuan-private-duck",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "minAppVersion": "3.8.10",
   "backends": ["all"],
   "frontends": ["desktop", "mobile", "browser-desktop", "browser-mobile", "desktop-window"],
@@ -15,5 +15,10 @@
     "zh_CN": "在思源笔记中生成并管理 DuckDuckGo 私有邮箱别名（@duck.com）。数据跟随思源同步（S3/WebDAV）多端同步，并自动镜像到思源数据库。"
   },
   "icon": "icon.png",
+  "funding": {
+    "openCollective": "",
+    "patreon": "",
+    "github": "https://github.com/chimyves/siyuan-private-duck"
+  },
   "keywords": ["duckduckgo", "duck.com", "email", "alias", "邮箱别名"]
 }

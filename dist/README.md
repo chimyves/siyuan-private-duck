@@ -20,8 +20,11 @@
 - **左侧边栏 Dock 面板**（桌面端）：鸭子图标，面板内就是完整管理界面，右上角齿轮可打开插件设置
 - **插件设置**：设置 → 集市 → 已下载 → 本插件卡片上的齿轮按钮（用户名、Token、是否同步 Token、是否镜像到数据库）
 - **命令面板**：「打开 Duck 地址管理」「生成新 Duck 别名并复制」，可绑定快捷键
+- **集市卡片**（设置 → 集市 → 已下载）：齿轮打开插件设置；心形是赞助按钮，在新窗口打开 GitHub 仓库，地址来自 `plugin.json` 的 `funding`
 
 未配置 Token 时，面板会直接给出「邮箱验证码登录」和「插件设置」两个入口。
+
+集市卡片上的星形按钮是思源自带的包评分，**只在插件被官方集市收录后才会出现**，与插件自身的配置无关。
 
 ## 安装
 
@@ -75,7 +78,10 @@ npm run dev       # watch 模式
 
 目录：`src/api.ts`（DDG API，经内核 forwardProxy）、`src/store.ts`（合并存储）、`src/avmirror.ts`（思源数据库镜像）、`src/icon.ts`（Dock 图标）、`src/index.ts`（设置、面板与插件入口）。
 
-### 两个容易踩的框架约定
+### 几个容易踩的框架约定（思源 3.8.12）
 
-- Dock 的 `icon` 必须是**不带 `#` 的裸 id**（如 `iconSpdDuck`）：思源在 `Tab.ts` 里自行拼接 `xlink:href="#${icon}"`，带 `#` 会变成 `##…` 而显示空白
-- 插件卡片上的设置按钮只在 `hasPluginSetting(plugin)` 为真时出现，即插件实例有 `setting` 对象或重写了 `openSetting`：按官方方式 `this.setting = new Setting(...)` 并用 `addItem` 添加设置项即可，不要自己起名（如 `openSettings`）
+- **Dock 的 `icon` 必须是不带 `#` 的裸 id**（如 `iconSpdDuck`）：思源在 `Tab.ts` 里自行拼接 `xlink:href="#${icon}"`，带 `#` 会变成 `##…` 而显示空白
+- **Dock 图标会被存进布局**：保存布局时思源取 Dock 栏 `<use>` 的 `href` 去掉首字符写入 `conf.json`（`dockToJSON`），之后每次启动都按存下来的值渲染，改插件配置不会生效。所以改动图标 id 后，要在 `onLayoutReady` 里修正已存在的 `<use>` 再 `saveLayout()`，见 `repairDockIcon`
+- **注册必须放在 `onload` 的同步部分**：布局构建不会等待异步的 `onload`，`setting`、命令、Dock 的注册放到 `await` 之后会成为迟到注册
+- **设置按钮**只在 `hasPluginSetting(plugin)` 为真时出现，即插件实例有 `setting` 对象或重写了 `openSetting`：按官方方式 `this.setting = new Setting(...)` 并用 `addItem` 添加设置项即可，不要自己起名（如 `openSettings`）
+- **集市卡片按钮**：心形赞助按钮取决于内核算出的 `preferredFunding`（`plugin.json` 的 `funding`，依次取 openCollective / patreon / github / custom，是完整 URL 就原样使用）；星形评分按钮取决于思源评分后端是否把该包列入 `eligiblePackageNames`，即是否已上架集市

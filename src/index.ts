@@ -1,5 +1,5 @@
-import { Plugin, Dialog, Setting, showMessage, confirm, getFrontend } from "siyuan";
-import DUCK_ICON_SVG from "./icon";
+import { Plugin, Dialog, Setting, showMessage, confirm, getFrontend, saveLayout } from "siyuan";
+import DUCK_ICON_SVG, { DOCK_ICON } from "./icon";
 import { DuckClient, DuckApiError } from "./api";
 import { DuckStore } from "./store";
 import { AvMirror } from "./avmirror";
@@ -25,6 +25,9 @@ function fmtTime(ts: number): string {
   }
 }
 
+/** Dock 类型。思源保存布局时用的键是 `${插件名}${type}` */
+const DOCK_TYPE = "spd-dock";
+
 export default class PrivateDuckPlugin extends Plugin {
   store: DuckStore;
   mirror: AvMirror;
@@ -43,9 +46,8 @@ export default class PrivateDuckPlugin extends Plugin {
   async onload() {
     this.store = new DuckStore(this);
     this.mirror = new AvMirror(this);
-    // 必须在任何 await 之前创建：集市卡片的设置按钮（hasPluginSetting）和基类 openSetting 都依赖 this.setting
+    // 布局构建不会等待异步的 onload，所以 setting、命令、Dock 的注册必须同步完成，不能放在 await 之后
     this.initSetting();
-    await this.store.load();
     this.addCommand({
       langKey: "spdOpenManager",
       langText: T(this.i18n, "cmdOpenManager", "打开 Duck 地址管理"),
@@ -62,12 +64,11 @@ export default class PrivateDuckPlugin extends Plugin {
       this.addIcons(DUCK_ICON_SVG);
       let dockEl: HTMLElement | null = null;
       this.addDock({
-        type: "spd-dock",
+        type: DOCK_TYPE,
         config: {
           position: "LeftTop",
           size: { width: 280, height: 200 },
-          // 框架自行拼接 href="#${icon}"，这里必须是裸 id，不能带 #
-          icon: "iconSpdDuck",
+          icon: DOCK_ICON,
           title: T(this.i18n, "dockTitle", "Duck 地址管理"),
         },
         data: {},
@@ -80,17 +81,42 @@ export default class PrivateDuckPlugin extends Plugin {
         },
       });
     }
+    await this.store.load();
+    // 面板可能先于数据加载完成挂载，这里统一刷新一次
+    this.renderList();
+    this.refreshHeader();
     if (this.store.config.mirror.enabled && this.store.config.token) {
       this.mirror.schedule();
     }
   }
 
+  onLayoutReady(): void {
+    this.repairDockIcon();
+  }
+
+  /**
+   * v0.1.0 把 Dock 图标 id 误写成 "#iconSpdDuck"。思源保存布局时取 Dock 栏 <use> 的 href 去掉首字符，
+   * 于是 "#iconSpdDuck" 被存进了布局，之后每次启动都按存下来的值渲染，改插件配置不会生效。
+   * 保存布局同样以这个 <use> 为准，所以布局就绪后改正它再保存一次布局即可根治。
+   */
+  private repairDockIcon(): void {
+    const want = `#${DOCK_ICON}`;
+    let fixed = false;
+    document.querySelectorAll(`.dock__item[data-type="${this.name}${DOCK_TYPE}"] use`).forEach((use) => {
+      if (use.getAttribute("xlink:href") !== want) {
+        use.setAttribute("xlink:href", want);
+        fixed = true;
+      }
+    });
+    if (fixed) saveLayout(() => {});
+  }
+
   onunload() {
+    // 设置对话框由框架在调用 onunload 之前自行关闭，这里只清理弹出的管理窗口
     if (this.managerDialog) {
       this.managerDialog.destroy();
       this.managerDialog = null;
     }
-    this.setting?.close();
   }
 
   /** petal 数据被其他设备同步/其他窗口修改时触发 */

@@ -1,6 +1,7 @@
 "use strict";
 const siyuan = require("siyuan");
-const DUCK_ICON_SVG = `<symbol id="iconSpdDuck" viewBox="0 0 32 32">
+const DOCK_ICON = "iconSpdDuck";
+const DUCK_ICON_SVG = `<symbol id="${DOCK_ICON}" viewBox="0 0 32 32">
 <path fill="currentColor" d="M19.5 3.5a6.5 6.5 0 1 1 0 13a6.5 6.5 0 1 1 0-13zM27.2 10.2a3.2 2.1 0 1 1 0 4.2a3.2 2.1 0 1 1 0-4.2zM22.5 14.5C25.8 16.2 27 20 25.2 23.6 23.8 26.6 20 28.6 15 28.6 10.6 28.6 7 27.4 4.9 24.6 4 23.5 3.3 22 2.4 20.4 4.8 20.7 7.4 19.6 9.9 18.4 13 16.8 17.2 15.6 22.5 14.5zM21.8 6.7a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z"/>
 </symbol>`;
 async function post$1(url, data) {
@@ -601,6 +602,7 @@ function fmtTime(ts) {
     return String(ts);
   }
 }
+const DOCK_TYPE = "spd-dock";
 class PrivateDuckPlugin extends siyuan.Plugin {
   constructor() {
     super(...arguments);
@@ -614,7 +616,6 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     this.store = new DuckStore(this);
     this.mirror = new AvMirror(this);
     this.initSetting();
-    await this.store.load();
     this.addCommand({
       langKey: "spdOpenManager",
       langText: T(this.i18n, "cmdOpenManager", "打开 Duck 地址管理"),
@@ -630,12 +631,11 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       this.addIcons(DUCK_ICON_SVG);
       let dockEl = null;
       this.addDock({
-        type: "spd-dock",
+        type: DOCK_TYPE,
         config: {
           position: "LeftTop",
           size: { width: 280, height: 200 },
-          // 框架自行拼接 href="#${icon}"，这里必须是裸 id，不能带 #
-          icon: "iconSpdDuck",
+          icon: DOCK_ICON,
           title: T(this.i18n, "dockTitle", "Duck 地址管理")
         },
         data: {},
@@ -648,17 +648,38 @@ class PrivateDuckPlugin extends siyuan.Plugin {
         }
       });
     }
+    await this.store.load();
+    this.renderList();
+    this.refreshHeader();
     if (this.store.config.mirror.enabled && this.store.config.token) {
       this.mirror.schedule();
     }
   }
+  onLayoutReady() {
+    this.repairDockIcon();
+  }
+  /**
+   * v0.1.0 把 Dock 图标 id 误写成 "#iconSpdDuck"。思源保存布局时取 Dock 栏 <use> 的 href 去掉首字符，
+   * 于是 "#iconSpdDuck" 被存进了布局，之后每次启动都按存下来的值渲染，改插件配置不会生效。
+   * 保存布局同样以这个 <use> 为准，所以布局就绪后改正它再保存一次布局即可根治。
+   */
+  repairDockIcon() {
+    const want = `#${DOCK_ICON}`;
+    let fixed = false;
+    document.querySelectorAll(`.dock__item[data-type="${this.name}${DOCK_TYPE}"] use`).forEach((use) => {
+      if (use.getAttribute("xlink:href") !== want) {
+        use.setAttribute("xlink:href", want);
+        fixed = true;
+      }
+    });
+    if (fixed) siyuan.saveLayout(() => {
+    });
+  }
   onunload() {
-    var _a;
     if (this.managerDialog) {
       this.managerDialog.destroy();
       this.managerDialog = null;
     }
-    (_a = this.setting) == null ? void 0 : _a.close();
   }
   /** petal 数据被其他设备同步/其他窗口修改时触发 */
   async onDataChanged() {
