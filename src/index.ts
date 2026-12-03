@@ -1,4 +1,4 @@
-import { Plugin, Dialog, Setting, showMessage, confirm, getFrontend, saveLayout } from "siyuan";
+import { Plugin, Dialog, Setting, showMessage, confirm, getFrontend, saveLayout, openTab } from "siyuan";
 import DUCK_ICON_SVG, { DOCK_ICON } from "./icon";
 import { DuckClient, DuckApiError } from "./api";
 import { DuckStore } from "./store";
@@ -27,13 +27,22 @@ function fmtTime(ts: number): string {
 
 /** Dock 类型。思源保存布局时用的键是 `${插件名}${type}` */
 const DOCK_TYPE = "spd-dock";
+/** 完整管理界面的标签页类型。addTab 注册的模型与 openTab 的 custom.id 用的都是 `${插件名}${type}` */
+const TAB_TYPE = "spd-manager";
+
+/** 管理界面的三种宿主：侧栏 Dock 面板用紧凑布局，标签页和弹窗用完整布局 */
+type UiMode = "dock" | "tab" | "dialog";
 
 export default class PrivateDuckPlugin extends Plugin {
   store: DuckStore;
   mirror: AvMirror;
   private managerDialog: Dialog | null = null;
-  /** 所有已挂载管理界面的容器（Dock 面板 / 弹出对话框），渲染时同步更新 */
+  /** 当前打开的登录窗口，避免重复点击叠开多个 */
+  private loginDialog: Dialog | null = null;
+  /** 所有已挂载管理界面的容器（Dock 面板 / 标签页 / 弹出对话框），渲染时同步更新 */
   private uiRoots: Set<HTMLElement> = new Set();
+  /** 当前环境能否把完整界面开成标签页（移动端不支持，addTab 返回 undefined） */
+  private canOpenTab = false;
   // Setting.open() 每次打开都会重新创建控件，所以这些引用在 createActionElement 里刷新
   private setUserInput!: HTMLInputElement;
   private setTokenInput!: HTMLInputElement;
@@ -62,25 +71,21 @@ export default class PrivateDuckPlugin extends Plugin {
     const fe = getFrontend();
     if (fe === "desktop" || fe === "desktop-window") {
       this.addIcons(DUCK_ICON_SVG);
-      let dockEl: HTMLElement | null = null;
       this.addDock({
         type: DOCK_TYPE,
         config: {
           position: "LeftTop",
-          size: { width: 280, height: 200 },
+          // height 只在面板与别的面板上下分栏、或被拖到底部 Dock 时生效；单独打开时占满整列
+          size: { width: 300, height: 320 },
           icon: DOCK_ICON,
           title: T(this.i18n, "dockTitle", "Duck 地址管理"),
         },
         data: {},
-        init: (custom: any) => {
-          dockEl = custom.element;
-          this.mountManagerUI(custom.element, true);
-        },
-        destroy: () => {
-          if (dockEl) this.uiRoots.delete(dockEl);
-        },
+        ...this.uiModel("dock"),
       });
     }
+    // 完整管理界面：标签页会随布局保存并在重启后由框架重新调用 init 重建
+    this.canOpenTab = Boolean(this.addTab({ type: TAB_TYPE, ...this.uiModel("tab") }));
     await this.store.load();
     // 面板可能先于数据加载完成挂载，这里统一刷新一次
     this.renderList();
@@ -88,6 +93,21 @@ export default class PrivateDuckPlugin extends Plugin {
     if (this.store.config.mirror.enabled && this.store.config.token) {
       this.mirror.schedule();
     }
+  }
+
+  /**
+   * Dock 和标签页都是框架把管理界面交给一个页签模型托管：init 时挂载，destroy 时摘除。
+   * 容器的登记与摘除必须显式成对——不能靠“元素是否还连在文档上”推断，init 被调用时容器未必已挂载。
+   * 框架以页签模型为 this 调用这两个回调，所以用 this.element 就能对应到具体实例。
+   */
+  private uiModel(mode: UiMode): { init: (custom: any) => void; destroy: (this: any) => void } {
+    const plugin = this;
+    return {
+      init: (custom: any) => plugin.mountManagerUI(custom.element, mode),
+      destroy(this: any) {
+        plugin.uiRoots.delete(this.element);
+      },
+    };
   }
 
   onLayoutReady(): void {
@@ -112,7 +132,9 @@ export default class PrivateDuckPlugin extends Plugin {
   }
 
   onunload() {
-    // 设置对话框由框架在调用 onunload 之前自行关闭，这里只清理弹出的管理窗口
+    // 设置对话框由框架在调用 onunload 之前自行关闭，这里只清理自己弹出的窗口
+    this.loginDialog?.destroy();
+    this.loginDialog = null;
     if (this.managerDialog) {
       this.managerDialog.destroy();
       this.managerDialog = null;
@@ -182,7 +204,7 @@ export default class PrivateDuckPlugin extends Plugin {
 
     this.setting.addItem({
       title: T(t, "otpLogin", "邮箱验证码登录"),
-      description: T(t, "otpLoginHint", "验证码会发到该 Duck 地址的转发邮箱；登录成功后自动填入用户名和 Token，再点「保存」。"),
+      description: T(t, "otpLoginHint", "验证码会发到该 Duck 地址的转发邮箱；登录成功后自动保存，无需再点「保存」。"),
       direction: "row",
       createActionElement: () => {
         const btn = document.createElement("button");
@@ -271,8 +293,8 @@ export default class PrivateDuckPlugin extends Plugin {
   private requireApi(): DuckClient | null {
     const client = this.api();
     if (!client) {
-      showMessage(T(this.i18n, "needToken", "请先在设置中配置 Token 或登录"));
-      this.openSetting();
+      showMessage(T(this.i18n, "needToken", "尚未登录，请先登录"));
+      this.openLogin();
     }
     return client;
   }
@@ -284,17 +306,19 @@ export default class PrivateDuckPlugin extends Plugin {
 
   openLogin(): void {
     const t = this.i18n;
+    // 重复点击（面板按钮、生成命令、设置里的入口）不叠开多个登录窗口
+    this.loginDialog?.destroy();
     const dlg = new Dialog({
       title: T(t, "loginTitle", "DuckDuckGo Email Protection 登录"),
       content: `<div class="spd-login">
-        <div class="b3-label">${esc(T(t, "loginStep1", "① 输入 Duck 用户名，发送验证码到你的转发邮箱"))}</div>
+        <div class="b3-label">${esc(T(t, "loginStep1", "① 输入 Duck 用户名（xxx@duck.com 里的 xxx），点「发送验证码」"))}</div>
         <div class="fn__flex spd-otp-row">
-          <input class="b3-text-field spd-login-user" style="flex:1" placeholder="yourname（不含 @duck.com）" value="${esc(this.store.config.username || "")}">
+          <input class="b3-text-field spd-login-user" style="flex:1" placeholder="${esc(T(t, "userPlaceholder", "yourname 或 yourname@duck.com"))}" value="${esc(this.store.config.username || "")}">
           <button class="b3-button b3-button--outline spd-send-otp">${esc(T(t, "sendOtp", "发送验证码"))}</button>
         </div>
-        <div class="b3-label">${esc(T(t, "loginStep2", "② 输入邮件中的验证码"))}</div>
+        <div class="b3-label">${esc(T(t, "loginStep2", "② 把邮件里的验证码填进来（4 个英文单词，空格隔开，原样填写）"))}</div>
         <div class="fn__flex spd-otp-row">
-          <input class="b3-text-field spd-login-otp" style="flex:1" placeholder="验证码">
+          <input class="b3-text-field spd-login-otp" style="flex:1" placeholder="${esc(T(t, "otpPlaceholder", "例如 morality landless proved paprika"))}">
           <button class="b3-button spd-do-login">${esc(T(t, "doLogin", "登录"))}</button>
         </div>
         <div class="b3-label b3-typography">${esc(T(t, "loginOrToken", "或者直接粘贴 Token："))}</div>
@@ -302,12 +326,18 @@ export default class PrivateDuckPlugin extends Plugin {
           <input class="b3-text-field spd-login-token" type="password" style="flex:1" placeholder="access_token">
           <button class="b3-button b3-button--outline spd-save-token">${esc(T(t, "save", "保存"))}</button>
         </div>
+        <div class="spd-login-help">${esc(T(t, "loginHelp", "没收到邮件？看看垃圾邮件文件夹。还没有 Duck 地址？先用浏览器打开 duckduckgo.com/email 申请。"))}</div>
       </div>`,
       width: "520px",
+      destroyCallback: () => {
+        if (this.loginDialog === dlg) this.loginDialog = null;
+      },
     });
+    this.loginDialog = dlg;
     const el = dlg.element;
     const q = (sel: string) => el.querySelector(sel) as HTMLInputElement;
-    const user = () => q(".spd-login-user").value.trim();
+    // 用户名照 Qwacky 的处理：允许带 @duck.com，提交时去掉
+    const user = () => q(".spd-login-user").value.trim().replace(/@duck\.com$/i, "");
 
     el.querySelector(".spd-send-otp").addEventListener("click", async () => {
       const u = user();
@@ -322,7 +352,8 @@ export default class PrivateDuckPlugin extends Plugin {
 
     el.querySelector(".spd-do-login").addEventListener("click", async () => {
       const u = user();
-      const otp = q(".spd-login-otp").value.trim();
+      // 验证码是 4 个英文单词：粘贴进来的换行、多余空格都压成单个空格
+      const otp = q(".spd-login-otp").value.trim().split(/\s+/).join(" ");
       if (!u || !otp) return showMessage(T(t, "needUserOtp", "请填写用户名和验证码"));
       try {
         const token = await DuckClient.login(u, otp);
@@ -368,19 +399,31 @@ export default class PrivateDuckPlugin extends Plugin {
     this.setTokenInput.value = this.store.config.token || "";
   }
 
-  /* ───────────── 管理界面（Dock 面板 / 弹出对话框共用） ───────────── */
+  /* ───────────── 管理界面（Dock 面板 / 标签页 / 弹出对话框共用同一套渲染） ───────────── */
 
-  /** 把管理界面挂载到容器，多容器共享同一套渲染 */
-  private mountManagerUI(root: HTMLElement, dock = false): void {
-    root.innerHTML = this.managerHtml();
-    if (dock) root.classList.add("spd-dock-host");
+  private mountManagerUI(root: HTMLElement, mode: UiMode): void {
+    root.innerHTML = this.managerHtml(mode === "dock");
+    root.classList.add(`spd-${mode}-host`);
     this.bindManagerEvents(root);
     this.uiRoots.add(root);
     this.refreshHeader();
     this.renderList();
   }
 
+  /** 打开完整管理界面：支持标签页的环境在编辑区开成标签页（已开着就切过去），否则弹出对话框 */
   openManager(): void {
+    if (this.canOpenTab) {
+      openTab({
+        app: this.app,
+        custom: {
+          id: `${this.name}${TAB_TYPE}`,
+          icon: DOCK_ICON,
+          title: T(this.i18n, "managerTitle", "🦆 Duck 地址管理"),
+          data: {},
+        },
+      });
+      return;
+    }
     if (this.managerDialog) {
       this.managerDialog.destroy();
     }
@@ -394,34 +437,49 @@ export default class PrivateDuckPlugin extends Plugin {
       },
     });
     const dialogRoot = this.managerDialog.element.querySelector(".spd-dialog-root") as HTMLElement;
-    this.mountManagerUI(dialogRoot);
+    this.mountManagerUI(dialogRoot, "dialog");
   }
 
-  private managerHtml(): string {
+  /** compact = 侧栏 Dock 面板：窄栏里只放常用操作，其余功能在完整界面里 */
+  private managerHtml(compact: boolean): string {
     const t = this.i18n;
+    const gear = `<button class="b3-button b3-button--text spd-setting" title="${esc(T(t, "openSetting", "插件设置"))}"><svg><use xlink:href="#iconSettings"></use></svg></button>`;
+    const tools = compact
+      ? ""
+      : `<button class="b3-button b3-button--outline spd-import">${esc(T(t, "import", "导入"))}</button>
+        <button class="b3-button b3-button--outline spd-export">${esc(T(t, "export", "导出"))}</button>
+        <button class="b3-button b3-button--outline spd-batch-status">${esc(T(t, "batchStatus", "批量核验状态"))}</button>`;
     return `<div class="spd-wrap">
       <div class="spd-header">
         <div class="spd-account">
           <span class="spd-username"></span>
           <span class="spd-stats b3-typography"></span>
         </div>
-        <div class="spd-btnrow">
-          <button class="b3-button b3-button--text spd-setting" title="${esc(T(t, "openSetting", "插件设置"))}"><svg><use xlink:href="#iconSettings"></use></svg></button>
+        ${
+          compact
+            ? gear
+            : `<div class="spd-header-actions">${gear}
           <button class="b3-button b3-button--outline spd-refresh-stats">${esc(T(t, "refreshStats", "刷新账户"))}</button>
-          <button class="b3-button spd-generate">${esc(T(t, "generate", "生成新别名"))}</button>
-        </div>
+          <button class="b3-button spd-generate">${esc(T(t, "generate", "生成新别名"))}</button></div>`
+        }
       </div>
+      ${
+        compact
+          ? `<div class="spd-primary">
+        <button class="b3-button spd-generate">${esc(T(t, "generate", "生成新别名"))}</button>
+        <button class="b3-button b3-button--outline spd-expand" title="${esc(T(t, "expandTip", "在标签页中打开完整面板（可编辑备注、启停、导入导出）"))}">${esc(T(t, "expand", "展开"))}</button>
+      </div>`
+          : ""
+      }
       <div class="spd-toolbar">
-        <input class="b3-text-field spd-search" style="flex:1" placeholder="${esc(T(t, "searchTip", "搜索别名 / 备注 / 标签"))}">
+        <input class="b3-text-field spd-search" placeholder="${esc(T(t, "searchTip", "搜索别名 / 备注 / 标签"))}">
         <select class="b3-select spd-filter">
           <option value="all">${esc(T(t, "filterAll", "全部"))}</option>
           <option value="active">${esc(T(t, "filterActive", "已启用"))}</option>
           <option value="inactive">${esc(T(t, "filterInactive", "已停用"))}</option>
           <option value="trash">${esc(T(t, "filterTrash", "回收站"))}</option>
         </select>
-        <button class="b3-button b3-button--outline spd-import">${esc(T(t, "import", "导入"))}</button>
-        <button class="b3-button b3-button--outline spd-export">${esc(T(t, "export", "导出"))}</button>
-        <button class="b3-button b3-button--outline spd-batch-status">${esc(T(t, "batchStatus", "批量核验状态"))}</button>
+        ${tools}
       </div>
       <div class="spd-list"></div>
       <div class="spd-footer b3-typography"></div>
@@ -443,10 +501,12 @@ export default class PrivateDuckPlugin extends Plugin {
     });
     q(".spd-setting").addEventListener("click", () => this.openSetting());
     q(".spd-generate").addEventListener("click", () => this.generateAndCopy());
-    q(".spd-refresh-stats").addEventListener("click", () => this.refreshHeader(true));
-    q(".spd-import").addEventListener("click", () => this.openImport());
-    q(".spd-export").addEventListener("click", () => this.exportBackup());
-    q(".spd-batch-status").addEventListener("click", () => this.batchVerifyStatus());
+    // 以下按钮只在完整布局里存在
+    q(".spd-expand")?.addEventListener("click", () => this.openManager());
+    q(".spd-refresh-stats")?.addEventListener("click", () => this.refreshHeader());
+    q(".spd-import")?.addEventListener("click", () => this.openImport());
+    q(".spd-export")?.addEventListener("click", () => this.exportBackup());
+    q(".spd-batch-status")?.addEventListener("click", () => this.batchVerifyStatus());
 
     // 事件委托：行内操作
     listEl.addEventListener("click", async (ev: any) => {
@@ -504,18 +564,8 @@ export default class PrivateDuckPlugin extends Plugin {
     });
   }
 
-  /** 仍挂在文档中的管理界面容器（已关闭的对话框自动剔除） */
-  private liveRoots(): HTMLElement[] {
-    const roots: HTMLElement[] = [];
-    for (const root of this.uiRoots) {
-      if (root.isConnected) roots.push(root);
-      else this.uiRoots.delete(root);
-    }
-    return roots;
-  }
-
   private renderList(): void {
-    for (const root of this.liveRoots()) {
+    for (const root of this.uiRoots) {
       this.renderListInto(root);
     }
   }
@@ -525,7 +575,10 @@ export default class PrivateDuckPlugin extends Plugin {
     const footerEl = root.querySelector(".spd-footer") as HTMLElement | null;
     if (!listEl || !footerEl) return;
 
-    if (!this.store.config.token) {
+    // 未登录时侧栏只留头部和登录入口：生成、搜索此时都用不上，留着只会把登录按钮挤出可视区
+    const needLogin = !this.store.config.token;
+    root.classList.toggle("spd-need-login", needLogin);
+    if (needLogin) {
       listEl.innerHTML = this.needLoginHtml();
       footerEl.textContent = "";
       return;
@@ -552,18 +605,21 @@ export default class PrivateDuckPlugin extends Plugin {
     const MAX = 300;
     const shown = records.slice(0, MAX);
 
+    const count = (records.length > MAX
+      ? T(this.i18n, "footerMore", "显示前 ${n} 条，共 ${total} 条")
+      : T(this.i18n, "footer", "共 ${total} 条"))
+      .replace("${n}", String(MAX))
+      .replace("${total}", String(records.length));
+    const compact = root.classList.contains("spd-dock-host");
     if (!shown.length) {
-      listEl.innerHTML = `<div class="spd-empty">${esc(T(this.i18n, "emptyList", "暂无记录，点击「生成新别名」开始"))}</div>`;
+      listEl.innerHTML = `<div class="spd-empty"><div class="spd-empty-hint">${esc(T(this.i18n, "emptyList", "暂无记录，点击「生成新别名」开始"))}</div></div>`;
     } else {
-      listEl.innerHTML = shown.map((r) => this.rowHtml(r)).join("");
+      // 侧栏不固定页脚（高度宝贵），条数跟着列表末尾滚动
+      listEl.innerHTML =
+        shown.map((r) => this.rowHtml(r, compact)).join("") +
+        (compact ? `<div class="spd-list-end">${esc(count)}</div>` : "");
     }
-    footerEl.textContent =
-      (records.length > MAX
-        ? T(this.i18n, "footerMore", "显示前 ${n} 条，共 ${total} 条")
-        : T(this.i18n, "footer", "共 ${total} 条"))
-        .replace("${n}", String(MAX))
-        .replace("${total}", String(records.length)) +
-      ` · ${T(this.i18n, "footerStorage", "数据随思源同步多端同步")}`;
+    footerEl.textContent = compact ? "" : `${count} · ${T(this.i18n, "footerStorage", "数据随思源同步多端同步")}`;
   }
 
   /** 未配置 Token 时的面板内容：给出登录和设置两个入口 */
@@ -571,15 +627,16 @@ export default class PrivateDuckPlugin extends Plugin {
     const t = this.i18n;
     return `<div class="spd-empty">
       <div class="spd-empty-title">${esc(T(t, "needLogin", "尚未登录 DuckDuckGo Email Protection"))}</div>
-      <div class="spd-empty-hint">${esc(T(t, "needLoginHint", "在插件设置里粘贴 Token，或用邮箱验证码登录。"))}</div>
+      <div class="spd-empty-hint">${esc(T(t, "needLoginHint", "验证码会发到该 Duck 地址的转发邮箱；已有 Token 可在「插件设置」里粘贴。"))}</div>
       <div class="spd-btnrow spd-empty-actions">
-        <button class="b3-button b3-button--outline spd-empty-login">${esc(T(t, "otpLogin", "邮箱验证码登录"))}</button>
-        <button class="b3-button spd-empty-setting">${esc(T(t, "openSetting", "插件设置"))}</button>
+        <button class="b3-button spd-empty-login">${esc(T(t, "otpLogin", "邮箱验证码登录"))}</button>
+        <button class="b3-button b3-button--outline spd-empty-setting">${esc(T(t, "openSetting", "插件设置"))}</button>
       </div>
     </div>`;
   }
 
-  private rowHtml(r: DuckAddress): string {
+  /** compact = 侧栏 Dock 面板里的单行样式：地址 + 复制；备注、标签、启停等操作在完整界面里做 */
+  private rowHtml(r: DuckAddress, compact: boolean): string {
     const t = this.i18n;
     const stateCls = r.active === true ? "on" : r.active === false ? "off" : "unk";
     const stateText = r.active === true ? T(t, "stateOn", "启用") : r.active === false ? T(t, "stateOff", "停用") : T(t, "stateUnknown", "未核验");
@@ -595,8 +652,22 @@ export default class PrivateDuckPlugin extends Plugin {
         </div>
       </div>`;
     }
+    const dot = `<span class="spd-dot spd-dot-${stateCls}" title="${esc(stateText)}"></span>`;
+    if (compact) {
+      const hint = r.notes || (r.tags || []).map((x) => "#" + x).join(" ");
+      return `<div class="spd-row spd-row--compact" data-value="${esc(r.value)}" title="${esc(hint ? `${r.value} · ${hint}` : r.value)}">
+      ${dot}
+      <div class="spd-main">
+        <div class="spd-addr">${esc(r.value)}</div>
+        ${hint ? `<div class="spd-meta">${esc(hint)}</div>` : ""}
+      </div>
+      <div class="spd-ops">
+        <button class="b3-button b3-button--outline spd-copy">${esc(T(t, "copy", "复制"))}</button>
+      </div>
+    </div>`;
+    }
     return `<div class="spd-row" data-value="${esc(r.value)}">
-      <span class="spd-dot spd-dot-${stateCls}" title="${esc(stateText)}"></span>
+      ${dot}
       <div class="spd-main">
         <div class="spd-addr">${esc(r.value)}</div>
         <div class="spd-meta">${esc(fmtTime(r.timestamp))} · ${esc(r.source || "generate")}${(r.tags || []).length ? " · " + esc(r.tags.map((x) => "#" + x).join(" ")) : ""}</div>
@@ -615,8 +686,8 @@ export default class PrivateDuckPlugin extends Plugin {
   }
 
   /** 刷新所有已挂载界面的账号与统计；未配置 Token 时显示未登录 */
-  private async refreshHeader(manual = false): Promise<void> {
-    const targets = this.liveRoots();
+  private async refreshHeader(): Promise<void> {
+    const targets = [...this.uiRoots];
     if (!targets.length) return;
     const setHeader = (userText: string, statsText: string) => {
       for (const root of targets) {
@@ -624,6 +695,8 @@ export default class PrivateDuckPlugin extends Plugin {
         const statsEl = root.querySelector(".spd-stats") as HTMLElement | null;
         if (userEl) userEl.textContent = userText;
         if (statsEl) statsEl.textContent = statsText;
+        // 侧栏不显示统计行（给列表省高度），悬停账号时能看到
+        root.querySelector(".spd-account")?.setAttribute("title", statsText);
       }
     };
     const client = this.api();
@@ -639,12 +712,14 @@ export default class PrivateDuckPlugin extends Plugin {
       if (stats.username && stats.username !== this.store.config.username) {
         await this.store.update((d) => (d.config.username = stats.username!));
       }
-      const parts: string[] = [];
-      if (stats.forwarded !== undefined) parts.push(`${T(this.i18n, "statForwarded", "已转发")} ${stats.forwarded}`);
-      if (stats.blocked !== undefined) parts.push(`${T(this.i18n, "statBlocked", "已拦截")} ${stats.blocked}`);
-      if (stats.trackers !== undefined) parts.push(`${T(this.i18n, "statTrackers", "追踪拦截")} ${stats.trackers}`);
-      const statsText =
-        parts.join(" · ") || (manual ? T(this.i18n, "noStats", "无统计数据") : T(this.i18n, "loadingStats", "统计加载中…"));
+      // 统计字段名没有公开文档：认识的键用本地化标签，其余数值项按键名原样展示
+      const labels: Record<string, string> = {
+        emails_forwarded: T(this.i18n, "statForwarded", "已转发"),
+        emails_blocked: T(this.i18n, "statBlocked", "已拦截"),
+        tracker_requests_blocked: T(this.i18n, "statTrackers", "追踪拦截"),
+      };
+      const parts = Object.entries(stats.counts).map(([k, v]) => `${labels[k] || k} ${v}`);
+      const statsText = parts.join(" · ") || T(this.i18n, "noStats", "无统计数据");
       setHeader(`${stats.username || this.store.config.username || "-"}@duck.com`, statsText);
     } catch (e) {
       setHeader(`${this.store.config.username || "-"}@duck.com`, `⚠️ ${this.errText(e)}`);

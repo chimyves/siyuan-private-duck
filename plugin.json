@@ -2,7 +2,7 @@
   "name": "siyuan-private-duck",
   "author": "chimyves",
   "url": "https://github.com/chimyves/siyuan-private-duck",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "minAppVersion": "3.8.10",
   "backends": ["all"],
   "frontends": ["desktop", "mobile", "browser-desktop", "browser-mobile", "desktop-window"],

@@ -7,7 +7,7 @@
 
 .spd-header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
 }
@@ -22,25 +22,53 @@
 .spd-username {
   font-weight: 600;
   font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.spd-username:empty {
+  display: none;
 }
 
 .spd-stats {
   font-size: 12px;
   opacity: 0.75;
+  overflow-wrap: anywhere;
 }
 
-.spd-btnrow {
+.spd-header-actions {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+/* 窄栏的主操作行：生成新别名占满剩余宽度，旁边是「展开」 */
+.spd-primary {
   display: flex;
   gap: 8px;
   align-items: center;
-  justify-content: flex-end;
-  margin-top: 8px;
 }
 
+.spd-primary .spd-generate {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 搜索框可收缩，其余控件保持自身宽度；窄栏里只放搜索和筛选 */
 .spd-toolbar {
   display: flex;
   gap: 8px;
   align-items: center;
+}
+
+.spd-toolbar .spd-search {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.spd-toolbar > :not(.spd-search),
+.spd-primary > :not(.spd-generate) {
+  flex: 0 0 auto;
 }
 
 .spd-setting {
@@ -53,19 +81,11 @@
   fill: currentColor;
 }
 
-.spd-empty-title {
-  font-weight: 600;
-  margin-bottom: 4px;
-}
-
-.spd-empty-hint {
-  font-size: 12px;
-  opacity: 0.75;
-}
-
-.spd-empty-actions {
+.spd-btnrow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
   justify-content: center;
-  margin-top: 10px;
 }
 
 .spd-list {
@@ -89,6 +109,21 @@
 
 .spd-row.spd-deleted {
   opacity: 0.6;
+}
+
+/* 窄栏里的单行样式：状态点 + 地址（+一行备注/标签）+ 复制 */
+.spd-row--compact {
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+}
+
+.spd-row--compact .spd-dot {
+  margin-top: 0;
+}
+
+.spd-row--compact .spd-addr {
+  font-size: 12px;
 }
 
 .spd-dot {
@@ -123,12 +158,13 @@
 .spd-addr {
   font-family: var(--b3-font-family-code, monospace);
   font-size: 13px;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 .spd-meta {
   font-size: 12px;
   opacity: 0.7;
+  overflow-wrap: anywhere;
 }
 
 .spd-inline {
@@ -140,6 +176,7 @@
 .spd-ops {
   display: flex;
   gap: 4px;
+  flex: 0 0 auto;
   flex-wrap: wrap;
   justify-content: flex-end;
   align-items: flex-start;
@@ -150,10 +187,27 @@
   font-size: 12px;
 }
 
+/* 文字单独降透明度，按钮保持清晰 */
 .spd-empty {
   text-align: center;
-  padding: 40px 0;
-  opacity: 0.6;
+  padding: 24px 8px;
+  font-size: 14px;
+}
+
+.spd-empty-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+  opacity: 0.8;
+}
+
+.spd-empty-hint {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.spd-empty-actions {
+  margin-top: 10px;
+  flex-wrap: wrap;
 }
 
 .spd-footer {
@@ -172,42 +226,122 @@
   margin: 4px 0 8px;
 }
 
+.spd-login-help {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.6;
+  opacity: 0.7;
+}
+
 .spd-import .b3-text-field {
   font-family: var(--b3-font-family-code, monospace);
 }
 
-/* 左侧边栏 Dock 面板宿主 */
+/* ── 三种宿主 ── */
+
+/* 侧栏 Dock 面板：高度固定，由列表区域自己滚动 */
 .spd-dock-host {
-  height: 100%;
   display: flex;
   flex-direction: column;
+  height: 100%;
   padding: 8px;
   box-sizing: border-box;
+  overflow: hidden;
+}
+
+/* 侧栏可能又窄又矮（和别的面板上下分栏、或被拖到底部 Dock 时只有 ~200px 高）：
+   能省的高度都省掉，留给列表 */
+.spd-dock-host .spd-wrap {
+  flex: 1;
+  min-height: 0;
+  gap: 6px;
+  padding: 0;
+  overflow: auto;
+}
+
+.spd-dock-host .spd-stats,
+.spd-dock-host .spd-footer {
+  display: none;
+}
+
+/* 未登录时只留头部和登录入口 */
+.spd-dock-host.spd-need-login .spd-primary,
+.spd-dock-host.spd-need-login .spd-toolbar {
+  display: none;
+}
+
+/* 侧栏里的控件压到 24px 高（下拉框在思源基础样式里写死了 28px，需显式覆盖）；
+   生成按钮是主操作，保持默认高度 */
+.spd-dock-host .spd-setting,
+.spd-dock-host .spd-primary > :not(.spd-generate),
+.spd-dock-host .spd-search,
+.spd-dock-host .spd-filter,
+.spd-dock-host .spd-ops .b3-button {
+  height: 24px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  font-size: 12px;
 }
 
 .spd-dock-host .spd-list {
   flex: 1;
+  min-height: 0;
   max-height: none;
-  min-height: 60px;
+  gap: 4px;
 }
 
 .spd-dock-host .spd-username {
   font-size: 13px;
 }
 
-.spd-dock-host .spd-ops {
-  flex-direction: column;
-  align-items: flex-end;
+.spd-dock-host .spd-row--compact {
+  gap: 6px;
+  padding: 3px 8px;
 }
 
-.spd-dock-host .spd-row {
-  flex-wrap: wrap;
+.spd-dock-host .spd-row--compact .spd-main {
+  gap: 1px;
 }
 
-.spd-dock-host .spd-inline {
-  flex-direction: column;
+.spd-dock-host .spd-row--compact .spd-addr {
+  line-height: 16px;
 }
 
-.spd-dock-host .spd-inline .spd-tags-input {
-  width: 100%;
+.spd-dock-host .spd-row--compact .spd-meta {
+  font-size: 11px;
+  line-height: 14px;
+}
+
+/* 登录入口：有富余时垂直居中，高度不够时贴顶、不会被裁掉 */
+.spd-dock-host .spd-empty {
+  margin-block: auto;
+  padding: 8px 4px;
+}
+
+.spd-dock-host .spd-empty-title {
+  font-size: 13px;
+}
+
+.spd-dock-host .spd-empty-hint {
+  line-height: 1.5;
+}
+
+.spd-dock-host .spd-empty-actions {
+  margin-top: 8px;
+}
+
+.spd-list-end {
+  padding: 2px 0;
+  font-size: 11px;
+  opacity: 0.55;
+  text-align: center;
+}
+
+/* 编辑区标签页：随页签滚动，不限高 */
+.spd-tab-host {
+  padding: 16px;
+}
+
+.spd-tab-host .spd-list {
+  max-height: none;
 }

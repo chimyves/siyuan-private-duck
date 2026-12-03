@@ -49,7 +49,11 @@ async function forward(url: string, opts: {
 }
 
 const DDG = "https://quack.duckduckgo.com/api";
-const baseHeaders = { accept: "application/json" };
+// 与 Qwacky 一致带浏览器 UA（请求经内核转发，否则是 Go 客户端的默认 UA）
+const baseHeaders = {
+  accept: "application/json",
+  "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36",
+};
 
 export class DuckApiError extends Error {
   status: number;
@@ -96,12 +100,12 @@ export class DuckClient {
     const r = await forward(`${DDG}/email/dashboard`, { headers: this.authHeaders() });
     if (r.status !== 200) throw mapStatusError(r.status, `获取账户信息失败（HTTP ${r.status}）`);
     const s = r.body?.stats || {};
-    const stats: DashboardStats = {
-      username: r.body?.user?.username,
-      forwarded: s.emails_forwarded ?? s.emailsForwarded,
-      blocked: s.emails_blocked ?? s.emailsBlocked,
-      trackers: s.tracker_requests_blocked ?? s.trackerRequestsBlocked,
-    };
+    // 统计字段名没有公开文档、也没能实测：数值项原样留下，认识的键在界面上换成本地化标签
+    const counts: Record<string, number> = {};
+    for (const [k, v] of Object.entries(s)) {
+      if (typeof v === "number") counts[k] = v;
+    }
+    const stats: DashboardStats = { username: r.body?.user?.username, counts };
     return { stats, accessToken: r.body?.user?.access_token };
   }
 
@@ -132,9 +136,17 @@ export class DuckClient {
     // encodeURIComponent 会把空格编码为 %20、+ 编码为 %2B，服务端解码后还原为原始输入
     const url = `${DDG}/auth/login?user=${encodeURIComponent(username)}&otp=${encodeURIComponent(otp.trim())}`;
     const r = await forward(url, { headers: baseHeaders });
-    if (r.status !== 200) throw mapStatusError(r.status, "登录失败：验证码无效或已过期");
-    const token = r.body?.token;
-    if (!token) throw new DuckApiError("登录响应中没有 token", r.status);
-    return token;
+    const token = r.status === 200 ? r.body?.token : undefined;
+    if (token) return token;
+    // 实测（2026-12-04）：验证码不对或过期时返回 401 {"error":"invalid_login_credentials"}，
+    // 这里的 401 不是“token 失效”，不能套用 mapStatusError
+    throw new DuckApiError(
+      r.status === 429
+        ? "请求过于频繁，被 DuckDuckGo 限流，请稍后再试"
+        : r.status === 401 || r.status === 200
+          ? "验证码不对或已过期：请对照最新一封邮件里的 4 个英文单词重新填写"
+          : `登录失败（HTTP ${r.status}）`,
+      r.status,
+    );
   }
 }

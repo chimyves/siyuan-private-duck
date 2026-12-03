@@ -49,7 +49,6 @@ export interface DuckData {
 
 export interface DashboardStats {
   username?: string;
-  forwarded?: number;
-  blocked?: number;
-  trackers?: number;
+  /** 服务端返回的统计数值项，键名原样保留（字段名没有公开文档） */
+  counts: Record<string, number>;
 }
