@@ -2,6 +2,8 @@
 
 在思源笔记中生成并管理 DuckDuckGo **Private Duck Address**（`@duck.com` 私有邮箱别名），数据随思源同步（S3/WebDAV）多端同步，并自动镜像到思源数据库。
 
+> 灵感与功能对标来自 [Qwacky](https://github.com/Lanshuns/Qwacky)（浏览器扩展版），本插件将其核心能力带入思源笔记并接入思源同步体系。感谢 DuckDuckGo Email Protection 与 Qwacky 作者。
+
 ## 功能
 
 - **生成别名**：调 DuckDuckGo 官方接口生成新的 `@duck.com` 别名，自动复制到剪贴板
