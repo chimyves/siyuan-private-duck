@@ -1,0 +1,1129 @@
+"use strict";
+const siyuan = require("siyuan");
+async function post$1(url, data) {
+  const res = await siyuan.fetchSyncPost(url, data);
+  return res || { code: -1, msg: "empty response", data: null };
+}
+async function forward(url, opts = {}) {
+  const headers = Object.entries(opts.headers || {}).map(([k, v]) => ({ [k]: v }));
+  const req = {
+    url,
+    method: (opts.method || "GET").toUpperCase(),
+    timeout: opts.timeout || 15e3,
+    headers
+  };
+  if (opts.payload !== void 0) {
+    req.contentType = "application/json";
+    req.payload = opts.payload;
+  }
+  const res = await post$1("/api/network/forwardProxy", req);
+  if (res.code !== 0) {
+    throw new Error(res.msg || "kernel forward proxy failed");
+  }
+  const d = res.data || {};
+  let body = null;
+  try {
+    body = JSON.parse(d.body);
+  } catch {
+    body = d.body;
+  }
+  return { status: d.status || 0, body, raw: d.body || "" };
+}
+const DDG = "https://quack.duckduckgo.com/api";
+const baseHeaders = { accept: "application/json" };
+class DuckApiError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
+function mapStatusError(status, fallback) {
+  if (status === 401) return new DuckApiError("token 已失效，请重新登录", 401);
+  if (status === 403) return new DuckApiError("DuckDuckGo 拒绝了请求（可能被限流），请稍后再试", 403);
+  if (status === 404) return new DuckApiError("该地址不存在或不属于此账号", 404);
+  if (status === 429) return new DuckApiError("请求过于频繁，被 DuckDuckGo 限流", 429);
+  return new DuckApiError(fallback, status);
+}
+class DuckClient {
+  constructor(token) {
+    this.token = token;
+  }
+  authHeaders(extra = {}) {
+    return { ...baseHeaders, authorization: `Bearer ${this.token}`, ...extra };
+  }
+  /** 生成一个新私有别名 */
+  async generate() {
+    var _a;
+    const r = await forward(`${DDG}/email/addresses`, {
+      method: "POST",
+      headers: this.authHeaders({ "content-type": "application/json" }),
+      payload: {}
+    });
+    if (r.status !== 200) throw mapStatusError(r.status, `生成失败（HTTP ${r.status}）`);
+    const address = (_a = r.body) == null ? void 0 : _a.address;
+    if (!address) throw new DuckApiError("响应中没有 address 字段", r.status);
+    return `${address}@duck.com`;
+  }
+  /** 获取 dashboard：用户信息 + 统计 */
+  async dashboard() {
+    var _a, _b, _c, _d, _e;
+    const r = await forward(`${DDG}/email/dashboard`, { headers: this.authHeaders() });
+    if (r.status !== 200) throw mapStatusError(r.status, `获取账户信息失败（HTTP ${r.status}）`);
+    const s = ((_a = r.body) == null ? void 0 : _a.stats) || {};
+    const stats = {
+      username: (_c = (_b = r.body) == null ? void 0 : _b.user) == null ? void 0 : _c.username,
+      forwarded: s.emails_forwarded ?? s.emailsForwarded,
+      blocked: s.emails_blocked ?? s.emailsBlocked,
+      trackers: s.tracker_requests_blocked ?? s.trackerRequestsBlocked
+    };
+    return { stats, accessToken: (_e = (_d = r.body) == null ? void 0 : _d.user) == null ? void 0 : _e.access_token };
+  }
+  /** 查询单个别名启用状态 */
+  async getStatus(address) {
+    var _a;
+    const url = `${DDG}/email/addresses?address=${encodeURIComponent(address)}`;
+    const r = await forward(url, { headers: this.authHeaders() });
+    if (r.status !== 200) throw mapStatusError(r.status, `查询状态失败（HTTP ${r.status}）`);
+    return !!((_a = r.body) == null ? void 0 : _a.active);
+  }
+  /** 启用/停用单个别名 */
+  async setStatus(address, active) {
+    var _a;
+    const url = `${DDG}/email/addresses?address=${encodeURIComponent(address)}&active=${active}`;
+    const r = await forward(url, { method: "PUT", headers: this.authHeaders() });
+    if (r.status !== 200) throw mapStatusError(r.status, `更新状态失败（HTTP ${r.status}）`);
+    return !!((_a = r.body) == null ? void 0 : _a.active);
+  }
+  /** 让 DDG 发送登录验证码邮件 */
+  static async requestLoginLink(username) {
+    const r = await forward(`${DDG}/auth/loginlink?user=${encodeURIComponent(username)}`, { headers: baseHeaders });
+    if (r.status !== 200) throw mapStatusError(r.status, "发送验证码失败，请检查用户名");
+  }
+  /** 用验证码登录，返回长效 access_token */
+  static async login(username, otp) {
+    var _a;
+    const url = `${DDG}/auth/login?user=${encodeURIComponent(username)}&otp=${encodeURIComponent(otp.trim())}`;
+    const r = await forward(url, { headers: baseHeaders });
+    if (r.status !== 200) throw mapStatusError(r.status, "登录失败：验证码无效或已过期");
+    const token = (_a = r.body) == null ? void 0 : _a.token;
+    if (!token) throw new DuckApiError("登录响应中没有 token", r.status);
+    return token;
+  }
+}
+const DATA_FILE = "data.json";
+const LOCAL_MIRROR_KEY = "spd-local-mirror";
+const TOMBSTONE_TTL = 30 * 24 * 60 * 60 * 1e3;
+const now = () => Date.now();
+const modAt = (r) => r.lastModified || r.timestamp;
+const defaultConfig = () => ({
+  username: "",
+  token: "",
+  syncToken: true,
+  mirror: { enabled: true }
+});
+const dedup = (arr) => [...new Set(arr.filter(Boolean))];
+function mergeSame(a, b) {
+  const notes = b.notes && !(a.notes || "").includes(b.notes) ? `${a.notes ? a.notes + " | " : ""}${b.notes}` : a.notes || b.notes || "";
+  const tags = dedup([...a.tags || [], ...b.tags || []]);
+  return { ...a, notes, tags: tags.length ? tags : a.tags };
+}
+function mergeRecords(a, b) {
+  const map = /* @__PURE__ */ new Map();
+  for (const r of [...a, ...b]) {
+    const key = r.value.toLowerCase();
+    const cur = map.get(key);
+    if (!cur) {
+      map.set(key, { ...r });
+      continue;
+    }
+    const am = modAt(cur);
+    const bm = modAt(r);
+    if (bm > am) map.set(key, { ...r });
+    else if (bm === am) map.set(key, mergeSame(cur, r));
+  }
+  return [...map.values()].sort((x, y) => y.timestamp - x.timestamp);
+}
+function pruneTombstones(records) {
+  const t = now();
+  return records.filter((r) => !r.deleted || modAt(r) > t - TOMBSTONE_TTL);
+}
+class DuckStore {
+  constructor(plugin) {
+    this.lastPersistedJson = "";
+    this.plugin = plugin;
+    this.data = { version: 1, config: defaultConfig(), addresses: [] };
+  }
+  /** 从 petal 同步文件 + 本地镜像加载并合并 */
+  async load() {
+    let synced = {};
+    try {
+      synced = await this.plugin.loadData(DATA_FILE) || {};
+    } catch {
+      synced = {};
+    }
+    let mirror = {};
+    try {
+      mirror = JSON.parse(localStorage.getItem(LOCAL_MIRROR_KEY) || "{}");
+    } catch {
+      mirror = {};
+    }
+    const cfg = { ...defaultConfig(), ...synced.config || {} };
+    if (!cfg.syncToken && mirror.token !== void 0) cfg.token = mirror.token || cfg.token;
+    this.data.config = cfg;
+    this.data.addresses = pruneTombstones(
+      mergeRecords(mirror.addresses || [], synced.addresses || [])
+    );
+    await this.persist();
+  }
+  /** 写入 petal 同步文件 + 本地镜像（内容无变化时跳过，避免同步回写循环） */
+  async persist() {
+    const { token, syncToken, ...rest } = this.data.config;
+    const publicData = {
+      version: this.data.version,
+      config: { ...rest, syncToken, token: syncToken ? token : "" },
+      addresses: this.data.addresses
+    };
+    const json = JSON.stringify(publicData);
+    if (json === this.lastPersistedJson) {
+      return;
+    }
+    this.lastPersistedJson = json;
+    try {
+      await this.plugin.saveData(DATA_FILE, publicData);
+    } catch (e) {
+      console.error("saveData failed:", e);
+    }
+    const local = {
+      addresses: this.data.addresses,
+      token: syncToken ? "" : token
+    };
+    try {
+      localStorage.setItem(LOCAL_MIRROR_KEY, JSON.stringify(local));
+    } catch (e) {
+      console.error("localStorage save failed:", e);
+    }
+  }
+  get config() {
+    return this.data.config;
+  }
+  get addresses() {
+    return this.data.addresses;
+  }
+  /** 应用一次修改并持久化（含防抖镜像同步由调用方负责） */
+  async update(mutator) {
+    mutator(this.data);
+    this.data.addresses = pruneTombstones(this.data.addresses);
+    await this.persist();
+  }
+  addAddress(value, source = "generate", notes = "", tags = []) {
+    const rec = {
+      value,
+      timestamp: now(),
+      lastModified: now(),
+      notes,
+      tags,
+      username: this.config.username,
+      source
+    };
+    this.update((d) => {
+      d.addresses = [rec, ...d.addresses.filter((a) => a.value.toLowerCase() !== value.toLowerCase())];
+    });
+    return rec;
+  }
+  patchAddress(value, patch) {
+    const t = now();
+    this.update((d) => {
+      d.addresses = d.addresses.map(
+        (a) => a.value.toLowerCase() === value.toLowerCase() ? { ...a, ...patch, lastModified: t } : a
+      );
+    });
+  }
+  deleteAddress(value) {
+    const t = now();
+    this.update((d) => {
+      d.addresses = d.addresses.map(
+        (a) => a.value.toLowerCase() === value.toLowerCase() ? { ...a, deleted: true, lastModified: t } : a
+      );
+    });
+  }
+  restoreAddress(value) {
+    const t = now();
+    this.update((d) => {
+      d.addresses = d.addresses.map((a) => {
+        if (a.value.toLowerCase() !== value.toLowerCase()) return a;
+        const r = { ...a, lastModified: t };
+        delete r.deleted;
+        return r;
+      });
+    });
+  }
+  purgeAddress(value) {
+    this.update((d) => {
+      d.addresses = d.addresses.filter((a) => a.value.toLowerCase() !== value.toLowerCase());
+    });
+  }
+  find(value) {
+    return this.data.addresses.find((a) => a.value.toLowerCase() === value.toLowerCase());
+  }
+  exportJson() {
+    const { username, mirror } = this.data.config;
+    return JSON.stringify(
+      {
+        app: "siyuan-private-duck",
+        version: 1,
+        exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        config: { username, mirror },
+        addresses: this.data.addresses
+      },
+      null,
+      2
+    );
+  }
+}
+async function post(url, data) {
+  const res = await siyuan.fetchSyncPost(url, data);
+  if (res && res.code !== 0) throw new Error(res.msg || `kernel error ${res.code}`);
+  return res == null ? void 0 : res.data;
+}
+function genNodeID() {
+  const d = /* @__PURE__ */ new Date();
+  const p = (n, l = 2) => String(n).padStart(l, "0");
+  const ts = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  let rand = "";
+  for (let i = 0; i < 7; i++) rand += chars[Math.floor(Math.random() * chars.length)];
+  return `${ts}-${rand}`;
+}
+const COL_DEFS = [
+  { name: "备注", type: "text", field: "notes" },
+  { name: "标签", type: "mSelect", field: "tags" },
+  { name: "状态", type: "select", field: "status" },
+  { name: "创建时间", type: "date", field: "created" },
+  { name: "来源", type: "text", field: "source" }
+];
+const STATUS_ACTIVE = "启用";
+const STATUS_INACTIVE = "停用";
+class AvMirror {
+  constructor(plugin) {
+    this.syncing = false;
+    this.pending = false;
+    this.timer = null;
+    this.debounceMs = 5e3;
+    this.plugin = plugin;
+  }
+  get mirror() {
+    return this.plugin.store.config.mirror;
+  }
+  /** 数据变更后调用：防抖触发同步 */
+  schedule() {
+    if (!this.mirror.enabled) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.sync(), this.debounceMs);
+  }
+  cellValue(row, keyID) {
+    if (!keyID) return void 0;
+    const cell = (row.cells || []).find((c) => {
+      var _a;
+      return ((_a = c.value) == null ? void 0 : _a.keyID) === keyID;
+    });
+    return cell == null ? void 0 : cell.value;
+  }
+  textOf(v) {
+    var _a;
+    return ((_a = v == null ? void 0 : v.text) == null ? void 0 : _a.content) ?? "";
+  }
+  /** 别名值存于主键（block 类型列），detached 行读 block.content */
+  addressOf(row) {
+    var _a, _b;
+    const v = this.cellValue(row, (_a = this.mirror.keys) == null ? void 0 : _a.address);
+    if (!v) return "";
+    return v.type === "block" ? ((_b = v.block) == null ? void 0 : _b.content) ?? "" : this.textOf(v);
+  }
+  /** 确保镜像数据库存在并嵌入文档，返回渲染结果（供 sync 复用，避免二次渲染） */
+  async ensure() {
+    const m = this.mirror;
+    try {
+      if (m.avID) {
+        const rendered2 = await this.renderAv(m.avID, m.blockID);
+        if (rendered2) {
+          await this.ensureKeys(rendered2);
+          return rendered2;
+        }
+      }
+    } catch (e) {
+      console.warn("mirror render failed, recreating:", e);
+    }
+    const created = await this.create();
+    if (!created) return null;
+    const rendered = await this.renderAv(this.mirror.avID, this.mirror.blockID);
+    if (rendered) await this.ensureKeys(rendered);
+    return rendered;
+  }
+  async renderAv(avID, blockID) {
+    try {
+      const data = await post("/api/av/renderAttributeView", {
+        id: avID,
+        blockID: blockID || "",
+        pageSize: 1e5,
+        createIfNotExist: false
+      });
+      return (data == null ? void 0 : data.view) ? data : null;
+    } catch {
+      return null;
+    }
+  }
+  async create() {
+    const nb = await post("/api/notebook/lsNotebooks", {});
+    const notebook = ((nb == null ? void 0 : nb.notebooks) || []).find((n) => !n.closed) || ((nb == null ? void 0 : nb.notebooks) || [])[0];
+    if (!notebook) {
+      siyuan.showMessage("没有可用笔记本，无法创建数据库镜像");
+      return false;
+    }
+    const docPath = "/🦆 Duck 地址管理";
+    let docID = "";
+    try {
+      docID = await post("/api/filetree/createDocWithMd", {
+        notebook: notebook.id,
+        path: docPath,
+        markdown: "由 Private Duck 地址管家自动维护，请勿删除文档中的数据库块。\n\n"
+      });
+    } catch {
+      docID = "";
+    }
+    if (!docID) {
+      try {
+        docID = await post("/api/filetree/getDocIdByHPath", { notebook: notebook.id, path: docPath });
+      } catch {
+        docID = "";
+      }
+    }
+    if (!docID) {
+      siyuan.showMessage("创建镜像文档失败，请检查笔记本状态后重试");
+      return false;
+    }
+    const avID = genNodeID();
+    const created = await post("/api/av/renderAttributeView", {
+      id: avID,
+      blockID: "",
+      pageSize: 10,
+      createIfNotExist: true
+    });
+    if (!(created == null ? void 0 : created.view)) {
+      siyuan.showMessage("创建数据库失败");
+      return false;
+    }
+    const blockID = genNodeID();
+    await post("/api/block/insertBlock", {
+      dataType: "dom",
+      parentID: docID,
+      data: `<div data-node-id="${blockID}" data-node-type="NodeAttributeView" data-av-id="${avID}"></div>`
+    });
+    const keys = {};
+    for (const def of COL_DEFS) {
+      const keyID = genNodeID();
+      await post("/api/av/addAttributeViewKey", {
+        avID,
+        keyID,
+        keyName: def.name,
+        keyType: def.type,
+        keyIcon: "",
+        previousKeyID: ""
+      });
+      keys[def.field] = keyID;
+    }
+    const cfg = this.plugin.store.config;
+    cfg.mirror = { ...cfg.mirror, enabled: true, avID, docID, blockID, docPath, keys };
+    await this.plugin.store.persist();
+    siyuan.showMessage("已创建思源数据库镜像（文档：🦆 Duck 地址管理）");
+    return true;
+  }
+  /** 确保列存在（换设备/数据恢复后 keyID 可能丢失，按列名补齐；同时记录主键列 ID） */
+  async ensureKeys(rendered) {
+    var _a, _b, _c;
+    const m = this.mirror;
+    const columns = ((_a = rendered.view) == null ? void 0 : _a.columns) || [];
+    let dirty = false;
+    if (!((_b = m.keys) == null ? void 0 : _b.address)) {
+      const pk = columns.find((c) => c.type === "block");
+      if (pk) {
+        m.keys = m.keys || {};
+        m.keys.address = pk.id;
+        dirty = true;
+      }
+    }
+    for (const def of COL_DEFS) {
+      if ((_c = m.keys) == null ? void 0 : _c[def.field]) continue;
+      const found = columns.find((c) => c.name === def.name);
+      if (found) {
+        m.keys = m.keys || {};
+        m.keys[def.field] = found.id;
+        dirty = true;
+      } else {
+        const keyID = genNodeID();
+        await post("/api/av/addAttributeViewKey", {
+          avID: m.avID,
+          keyID,
+          keyName: def.name,
+          keyType: def.type,
+          keyIcon: "",
+          previousKeyID: ""
+        });
+        m.keys = m.keys || {};
+        m.keys[def.field] = keyID;
+        dirty = true;
+      }
+    }
+    if (dirty) await this.plugin.store.persist();
+  }
+  /** 全量比对同步：新增行/更新单元格/删除已删除行；不触碰用户手动添加的行和列 */
+  async sync() {
+    var _a;
+    if (this.syncing) {
+      this.pending = true;
+      return;
+    }
+    if (!this.mirror.enabled) return;
+    this.syncing = true;
+    try {
+      const m = this.mirror;
+      const rendered = await this.ensure();
+      if (!rendered) return;
+      const rows = ((_a = rendered.view) == null ? void 0 : _a.rows) || [];
+      const byValue = /* @__PURE__ */ new Map();
+      for (const row of rows) {
+        const addr = this.addressOf(row);
+        if (addr) byValue.set(addr.toLowerCase(), row);
+      }
+      const live = this.plugin.store.addresses.filter((a) => !a.deleted);
+      const deletedValues = new Set(
+        this.plugin.store.addresses.filter((a) => a.deleted).map((a) => a.value.toLowerCase())
+      );
+      const toRemove = [];
+      for (const [value, row] of byValue) {
+        if (deletedValues.has(value)) toRemove.push(row.id);
+      }
+      if (toRemove.length) {
+        await post("/api/av/removeAttributeViewBlocks", { avID: m.avID, srcIDs: toRemove });
+        for (const [value, row] of [...byValue]) {
+          if (toRemove.includes(row.id)) byValue.delete(value);
+        }
+      }
+      const missing = live.filter((a) => !byValue.has(a.value.toLowerCase()));
+      for (const a of missing) {
+        const itemID = genNodeID();
+        await post("/api/av/addAttributeViewBlocks", {
+          avID: m.avID,
+          blockID: m.blockID || "",
+          srcs: [{ id: itemID, itemID, isDetached: true, content: a.value }],
+          previousID: ""
+        });
+        await this.writeCells(m, itemID, a);
+      }
+      for (const a of live) {
+        const row = byValue.get(a.value.toLowerCase());
+        if (!row) continue;
+        await this.updateIfNeeded(m, row, a);
+      }
+    } catch (e) {
+      console.error("av mirror sync failed:", e);
+      siyuan.showMessage(`数据库镜像同步失败：${(e == null ? void 0 : e.message) || e}`);
+    } finally {
+      this.syncing = false;
+      if (this.pending) {
+        this.pending = false;
+        this.schedule();
+      }
+    }
+  }
+  async writeCells(m, itemID, a) {
+    await this.setCell(m, itemID, "notes", { type: "text", text: { content: a.notes || "" } });
+    await this.setCell(m, itemID, "tags", {
+      type: "mSelect",
+      mSelect: (a.tags || []).map((t, i) => ({ content: t, color: String(i % 17 + 1) }))
+    });
+    await this.setCell(m, itemID, "status", {
+      type: "select",
+      mSelect: [{ content: a.active === false ? STATUS_INACTIVE : STATUS_ACTIVE, color: a.active === false ? "2" : "1" }]
+    });
+    await this.setCell(m, itemID, "created", { type: "date", date: { content: a.timestamp, isNotEmpty: true } });
+    await this.setCell(m, itemID, "source", { type: "text", text: { content: a.source || "generate" } });
+  }
+  async setCell(m, itemID, field, value) {
+    var _a;
+    const keyID = (_a = m.keys) == null ? void 0 : _a[field];
+    if (!keyID) return;
+    const params = { avID: m.avID, keyID, value };
+    params.itemID = itemID;
+    params.rowID = itemID;
+    await post("/api/av/setAttributeViewBlockAttr", params);
+  }
+  async updateIfNeeded(m, row, a) {
+    var _a, _b, _c, _d, _e, _f;
+    const notesV = this.cellValue(row, (_a = m.keys) == null ? void 0 : _a.notes);
+    if (this.textOf(notesV) !== (a.notes || "")) {
+      await this.setCell(m, row.id, "notes", { type: "text", text: { content: a.notes || "" } });
+    }
+    const tagsV = this.cellValue(row, (_b = m.keys) == null ? void 0 : _b.tags);
+    const existingTags = ((tagsV == null ? void 0 : tagsV.mSelect) || []).map((o) => o.content).sort();
+    const wantTags = [...a.tags || []].sort();
+    if (JSON.stringify(existingTags) !== JSON.stringify(wantTags)) {
+      await this.setCell(m, row.id, "tags", {
+        type: "mSelect",
+        mSelect: (a.tags || []).map((t, i) => ({ content: t, color: String(i % 17 + 1) }))
+      });
+    }
+    const statusV = this.cellValue(row, (_c = m.keys) == null ? void 0 : _c.status);
+    const statusText = (_d = ((statusV == null ? void 0 : statusV.mSelect) || [])[0]) == null ? void 0 : _d.content;
+    const wantStatus = a.active === false ? STATUS_INACTIVE : STATUS_ACTIVE;
+    if (statusText !== wantStatus) {
+      await this.setCell(m, row.id, "status", {
+        type: "select",
+        mSelect: [{ content: wantStatus, color: a.active === false ? "2" : "1" }]
+      });
+    }
+    const createdV = this.cellValue(row, (_e = m.keys) == null ? void 0 : _e.created);
+    if (((_f = createdV == null ? void 0 : createdV.date) == null ? void 0 : _f.content) !== a.timestamp) {
+      await this.setCell(m, row.id, "created", { type: "date", date: { content: a.timestamp, isNotEmpty: true } });
+    }
+  }
+}
+const T = (o, key, fallback) => o && o[key] ? o[key] : fallback;
+function esc(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function fmtTime(ts) {
+  try {
+    return new Date(ts).toLocaleString();
+  } catch {
+    return String(ts);
+  }
+}
+class PrivateDuckPlugin extends siyuan.Plugin {
+  constructor() {
+    super(...arguments);
+    this.managerDialog = null;
+    this.searchKeyword = "";
+    this.filterMode = "all";
+    this.searchTimer = null;
+  }
+  async onload() {
+    this.store = new DuckStore(this);
+    this.mirror = new AvMirror(this);
+    await this.store.load();
+    this.addCommand({
+      langKey: "spdOpenManager",
+      langText: T(this.i18n, "cmdOpenManager", "打开 Duck 地址管理"),
+      callback: () => this.openManager()
+    });
+    this.addCommand({
+      langKey: "spdGenerate",
+      langText: T(this.i18n, "cmdGenerate", "生成新 Duck 别名并复制"),
+      callback: () => this.generateAndCopy()
+    });
+    if (this.store.config.mirror.enabled && this.store.config.token) {
+      this.mirror.schedule();
+    }
+  }
+  onunload() {
+    if (this.managerDialog) {
+      this.managerDialog.destroy();
+      this.managerDialog = null;
+    }
+  }
+  /** petal 数据被其他设备同步/其他窗口修改时触发 */
+  async onDataChanged() {
+    await this.store.load();
+    if (this.managerDialog) this.renderList();
+    if (this.store.config.mirror.enabled && this.store.config.token) {
+      this.mirror.schedule();
+    }
+  }
+  api() {
+    const token = this.store.config.token;
+    if (!token) return null;
+    return new DuckClient(token);
+  }
+  requireApi() {
+    const client = this.api();
+    if (!client) {
+      siyuan.showMessage(T(this.i18n, "needToken", "请先在设置中配置 Token 或登录"));
+      this.openSettings();
+    }
+    return client;
+  }
+  errText(e) {
+    if (e instanceof DuckApiError) return e.message;
+    return (e == null ? void 0 : e.message) || String(e);
+  }
+  openSettings() {
+    const dlg = new siyuan.Dialog({
+      title: T(this.i18n, "settingsTitle", "Private Duck 地址管家 · 设置"),
+      content: this.settingsHtml(),
+      width: "620px",
+      destroyCallback: () => {
+      }
+    });
+    const el = dlg.element;
+    const q = (sel) => el.querySelector(sel);
+    q(".spd-set-user").value = this.store.config.username || "";
+    q(".spd-set-token").value = this.store.config.token || "";
+    q(".spd-set-sync-token").checked = !!this.store.config.syncToken;
+    q(".spd-set-mirror").checked = !!this.store.config.mirror.enabled;
+    q(".spd-set-save").addEventListener("click", async () => {
+      await this.store.update((d) => {
+        d.config.username = q(".spd-set-user").value.trim();
+        d.config.token = q(".spd-set-token").value.trim();
+        d.config.syncToken = q(".spd-set-sync-token").checked;
+        d.config.mirror.enabled = q(".spd-set-mirror").checked;
+      });
+      if (this.store.config.mirror.enabled && this.store.config.token) {
+        this.mirror.schedule();
+      }
+      siyuan.showMessage(T(this.i18n, "saved", "已保存"));
+      dlg.destroy();
+    });
+    q(".spd-set-login").addEventListener("click", () => {
+      dlg.destroy();
+      this.openLogin();
+    });
+    q(".spd-set-verify").addEventListener("click", async () => {
+      const token = q(".spd-set-token").value.trim();
+      if (!token) {
+        siyuan.showMessage("Token 不能为空");
+        return;
+      }
+      try {
+        const client = new DuckClient(token);
+        const { stats } = await client.dashboard();
+        await this.store.update((d) => {
+          d.config.token = token;
+          if (stats.username) d.config.username = stats.username;
+        });
+        siyuan.showMessage(`✅ Token 有效（${stats.username || "已验证"}）`);
+      } catch (e) {
+        siyuan.showMessage(`❌ ${this.errText(e)}`);
+      }
+    });
+  }
+  settingsHtml() {
+    const t = this.i18n;
+    return `<div class="spd-settings">
+      <div class="b3-label">${esc(T(t, "setAccount", "Duck 账户"))}</div>
+      <label class="fn__flex b3-label">
+        <div class="fn__flex-1">${esc(T(t, "setUsername", "用户名（不含 @duck.com）"))}</div>
+        <input class="b3-text-field spd-set-user" style="width:220px" placeholder="yourname">
+      </label>
+      <label class="fn__flex b3-label">
+        <div class="fn__flex-1">${esc(T(t, "setToken", "Access Token"))}</div>
+        <input class="b3-text-field spd-set-token" type="password" style="width:220px" placeholder="Bearer token">
+      </label>
+      <div class="b3-label b3-typography">${esc(T(t, "setTokenHint", "获取方式：① 用下方「邮箱验证码登录」；② 已装 Qwacky 可从其设置复制；③ 浏览器登录 duckduckgo.com/email 后抓取任意请求的 Authorization 头。"))}</div>
+      <div class="b3-label">${esc(T(t, "setOptions", "选项"))}</div>
+      <label class="fn__flex b3-label">
+        <div class="fn__flex-1">${esc(T(t, "setSyncToken", "将 Token 同步到其他设备（随思源 S3 同步）"))}</div>
+        <input type="checkbox" class="b3-switch spd-set-sync-token">
+      </label>
+      <label class="fn__flex b3-label">
+        <div class="fn__flex-1">${esc(T(t, "setMirror", "自动镜像到思源数据库"))}</div>
+        <input type="checkbox" class="b3-switch spd-set-mirror">
+      </label>
+      <div class="spd-btnrow">
+        <button class="b3-button b3-button--outline spd-set-login">${esc(T(t, "otpLogin", "邮箱验证码登录"))}</button>
+        <button class="b3-button b3-button--outline spd-set-verify">${esc(T(t, "verifyToken", "验证 Token"))}</button>
+        <span class="fn__flex-1"></span>
+        <button class="b3-button spd-set-save">${esc(T(t, "save", "保存"))}</button>
+      </div>
+    </div>`;
+  }
+  openLogin() {
+    const t = this.i18n;
+    const dlg = new siyuan.Dialog({
+      title: T(t, "loginTitle", "DuckDuckGo Email Protection 登录"),
+      content: `<div class="spd-login">
+        <div class="b3-label">${esc(T(t, "loginStep1", "① 输入 Duck 用户名，发送验证码到你的转发邮箱"))}</div>
+        <div class="fn__flex spd-otp-row">
+          <input class="b3-text-field spd-login-user" style="flex:1" placeholder="yourname（不含 @duck.com）" value="${esc(this.store.config.username || "")}">
+          <button class="b3-button b3-button--outline spd-send-otp">${esc(T(t, "sendOtp", "发送验证码"))}</button>
+        </div>
+        <div class="b3-label">${esc(T(t, "loginStep2", "② 输入邮件中的验证码"))}</div>
+        <div class="fn__flex spd-otp-row">
+          <input class="b3-text-field spd-login-otp" style="flex:1" placeholder="验证码">
+          <button class="b3-button spd-do-login">${esc(T(t, "doLogin", "登录"))}</button>
+        </div>
+        <div class="b3-label b3-typography">${esc(T(t, "loginOrToken", "或者直接粘贴 Token："))}</div>
+        <div class="fn__flex spd-otp-row">
+          <input class="b3-text-field spd-login-token" type="password" style="flex:1" placeholder="access_token">
+          <button class="b3-button b3-button--outline spd-save-token">${esc(T(t, "save", "保存"))}</button>
+        </div>
+      </div>`,
+      width: "520px"
+    });
+    const el = dlg.element;
+    const q = (sel) => el.querySelector(sel);
+    const user = () => q(".spd-login-user").value.trim();
+    el.querySelector(".spd-send-otp").addEventListener("click", async () => {
+      const u = user();
+      if (!u) return siyuan.showMessage("请先填写用户名");
+      try {
+        await DuckClient.requestLoginLink(u);
+        siyuan.showMessage(`✅ 验证码已发送到 ${u} 的转发邮箱`);
+      } catch (e) {
+        siyuan.showMessage(`❌ ${this.errText(e)}`);
+      }
+    });
+    el.querySelector(".spd-do-login").addEventListener("click", async () => {
+      const u = user();
+      const otp = q(".spd-login-otp").value.trim();
+      if (!u || !otp) return siyuan.showMessage("请填写用户名和验证码");
+      try {
+        const token = await DuckClient.login(u, otp);
+        let username = u;
+        try {
+          const client = new DuckClient(token);
+          const { stats, accessToken } = await client.dashboard();
+          if (stats.username) username = stats.username;
+          if (accessToken) return void await this.finishLogin(dlg, username, accessToken);
+        } catch {
+        }
+        await this.finishLogin(dlg, username, token);
+      } catch (e) {
+        siyuan.showMessage(`❌ ${this.errText(e)}`);
+      }
+    });
+    el.querySelector(".spd-save-token").addEventListener("click", async () => {
+      const token = q(".spd-login-token").value.trim();
+      if (!token) return siyuan.showMessage("Token 不能为空");
+      await this.finishLogin(dlg, this.store.config.username || user(), token);
+    });
+  }
+  async finishLogin(dlg, username, token) {
+    await this.store.update((d) => {
+      d.config.username = username;
+      d.config.token = token;
+    });
+    siyuan.showMessage(`✅ ${T(this.i18n, "loginOk", "登录成功")}`);
+    dlg.destroy();
+    this.mirror.schedule();
+  }
+  openManager() {
+    if (!this.requireApi()) return;
+    if (this.managerDialog) {
+      this.managerDialog.destroy();
+    }
+    this.managerDialog = new siyuan.Dialog({
+      title: T(this.i18n, "managerTitle", "🦆 Duck 地址管理"),
+      content: this.managerHtml(),
+      width: "820px",
+      destroyCallback: () => {
+        this.managerDialog = null;
+      }
+    });
+    this.bindManagerEvents(this.managerDialog.element);
+    this.refreshHeader();
+    this.renderList();
+  }
+  managerHtml() {
+    const t = this.i18n;
+    return `<div class="spd-wrap">
+      <div class="spd-header">
+        <div class="spd-account">
+          <span class="spd-username">${esc(this.store.config.username || "-")}@duck.com</span>
+          <span class="spd-stats b3-typography">${esc(T(t, "loadingStats", "统计加载中…"))}</span>
+        </div>
+        <div class="spd-btnrow">
+          <button class="b3-button b3-button--outline spd-refresh-stats">${esc(T(t, "refreshStats", "刷新账户"))}</button>
+          <button class="b3-button spd-generate">${esc(T(t, "generate", "生成新别名"))}</button>
+        </div>
+      </div>
+      <div class="spd-toolbar">
+        <input class="b3-text-field spd-search" style="flex:1" placeholder="${esc(T(t, "searchTip", "搜索别名 / 备注 / 标签"))}">
+        <select class="b3-select spd-filter">
+          <option value="all">${esc(T(t, "filterAll", "全部"))}</option>
+          <option value="active">${esc(T(t, "filterActive", "已启用"))}</option>
+          <option value="inactive">${esc(T(t, "filterInactive", "已停用"))}</option>
+          <option value="trash">${esc(T(t, "filterTrash", "回收站"))}</option>
+        </select>
+        <button class="b3-button b3-button--outline spd-import">${esc(T(t, "import", "导入"))}</button>
+        <button class="b3-button b3-button--outline spd-export">${esc(T(t, "export", "导出"))}</button>
+        <button class="b3-button b3-button--outline spd-batch-status">${esc(T(t, "batchStatus", "批量核验状态"))}</button>
+      </div>
+      <div class="spd-list"></div>
+      <div class="spd-footer b3-typography"></div>
+    </div>`;
+  }
+  bindManagerEvents(root) {
+    const q = (sel) => root.querySelector(sel);
+    const listEl = q(".spd-list");
+    q(".spd-search").addEventListener("input", (e) => {
+      this.searchKeyword = e.target.value.trim().toLowerCase();
+      if (this.searchTimer) clearTimeout(this.searchTimer);
+      this.searchTimer = setTimeout(() => this.renderList(), 200);
+    });
+    q(".spd-filter").addEventListener("change", (e) => {
+      this.filterMode = e.target.value;
+      this.renderList();
+    });
+    q(".spd-generate").addEventListener("click", () => this.generateAndCopy(true));
+    q(".spd-refresh-stats").addEventListener("click", () => this.refreshHeader(true));
+    q(".spd-import").addEventListener("click", () => this.openImport());
+    q(".spd-export").addEventListener("click", () => this.exportBackup());
+    q(".spd-batch-status").addEventListener("click", () => this.batchVerifyStatus());
+    listEl.addEventListener("click", async (ev) => {
+      const btn = ev.target.closest("button");
+      if (!btn) return;
+      const rowEl = btn.closest(".spd-row");
+      const value = rowEl == null ? void 0 : rowEl.dataset.value;
+      if (!value) return;
+      if (btn.classList.contains("spd-copy")) {
+        await navigator.clipboard.writeText(value);
+        siyuan.showMessage(`已复制 ${value}`);
+      } else if (btn.classList.contains("spd-toggle")) {
+        await this.toggleAddress(value);
+      } else if (btn.classList.contains("spd-status")) {
+        await this.verifyOne(value);
+      } else if (btn.classList.contains("spd-del")) {
+        siyuan.confirm("🦆 Duck", `${T(this.i18n, "confirmDelete", "确定删除本地记录？")}<br><code>${esc(value)}</code><br>${T(this.i18n, "deleteHint", "服务端别名仍有效，可用「回收站 → 恢复」找回。")}`, () => {
+          this.store.deleteAddress(value);
+          this.renderList();
+          this.mirror.schedule();
+        });
+      } else if (btn.classList.contains("spd-restore")) {
+        this.store.restoreAddress(value);
+        this.renderList();
+        this.mirror.schedule();
+      } else if (btn.classList.contains("spd-purge")) {
+        siyuan.confirm("🦆 Duck", T(this.i18n, "confirmPurge", "彻底移除本地记录？（不影响 DDG 服务端）"), () => {
+          this.store.purgeAddress(value);
+          this.renderList();
+          this.mirror.schedule();
+        });
+      }
+    });
+    listEl.addEventListener("change", (ev) => {
+      const input = ev.target;
+      const rowEl = input.closest(".spd-row");
+      const value = rowEl == null ? void 0 : rowEl.dataset.value;
+      if (!value) return;
+      if (input.classList.contains("spd-notes")) {
+        this.store.patchAddress(value, { notes: input.value });
+        this.mirror.schedule();
+      } else if (input.classList.contains("spd-tags-input")) {
+        const tags = input.value.split(/[,，;；\s]+/).map((s) => s.trim()).filter(Boolean);
+        this.store.patchAddress(value, { tags });
+        this.renderList();
+        this.mirror.schedule();
+      }
+    });
+  }
+  renderList() {
+    if (!this.managerDialog) return;
+    const listEl = this.managerDialog.element.querySelector(".spd-list");
+    const footerEl = this.managerDialog.element.querySelector(".spd-footer");
+    if (!listEl) return;
+    let records = this.store.addresses;
+    if (this.filterMode === "trash") {
+      records = records.filter((r) => r.deleted);
+    } else {
+      records = records.filter((r) => !r.deleted);
+      if (this.filterMode === "active") records = records.filter((r) => r.active !== false);
+      if (this.filterMode === "inactive") records = records.filter((r) => r.active === false);
+    }
+    if (this.searchKeyword) {
+      const k = this.searchKeyword;
+      records = records.filter(
+        (r) => r.value.toLowerCase().includes(k) || (r.notes || "").toLowerCase().includes(k) || (r.tags || []).some((tg) => tg.toLowerCase().includes(k))
+      );
+    }
+    const MAX = 300;
+    const shown = records.slice(0, MAX);
+    if (!shown.length) {
+      listEl.innerHTML = `<div class="spd-empty">${esc(T(this.i18n, "emptyList", "暂无记录，点击「生成新别名」开始"))}</div>`;
+    } else {
+      listEl.innerHTML = shown.map((r) => this.rowHtml(r)).join("");
+    }
+    footerEl.textContent = (records.length > MAX ? T(this.i18n, "footerMore", "显示前 ${n} 条，共 ${total} 条") : T(this.i18n, "footer", "共 ${total} 条")).replace("${n}", String(MAX)).replace("${total}", String(records.length)) + ` · ${T(this.i18n, "footerStorage", "数据随思源同步多端同步")}`;
+  }
+  rowHtml(r) {
+    const t = this.i18n;
+    const stateCls = r.active === true ? "on" : r.active === false ? "off" : "unk";
+    const stateText = r.active === true ? T(t, "stateOn", "启用") : r.active === false ? T(t, "stateOff", "停用") : T(t, "stateUnknown", "未核验");
+    if (r.deleted) {
+      return `<div class="spd-row spd-deleted" data-value="${esc(r.value)}">
+        <div class="spd-main">
+          <div class="spd-addr">${esc(r.value)}</div>
+          <div class="spd-meta">${esc(fmtTime(r.timestamp))}</div>
+        </div>
+        <div class="spd-ops">
+          <button class="b3-button b3-button--outline spd-restore">${esc(T(t, "restore", "恢复"))}</button>
+          <button class="b3-button b3-button--outline spd-purge">${esc(T(t, "purge", "彻底删除"))}</button>
+        </div>
+      </div>`;
+    }
+    return `<div class="spd-row" data-value="${esc(r.value)}">
+      <span class="spd-dot spd-dot-${stateCls}" title="${esc(stateText)}"></span>
+      <div class="spd-main">
+        <div class="spd-addr">${esc(r.value)}</div>
+        <div class="spd-meta">${esc(fmtTime(r.timestamp))} · ${esc(r.source || "generate")}${(r.tags || []).length ? " · " + esc(r.tags.map((x) => "#" + x).join(" ")) : ""}</div>
+        <div class="spd-inline">
+          <input class="b3-text-field spd-notes" style="flex:1" value="${esc(r.notes || "")}" placeholder="${esc(T(t, "notesTip", "备注（失焦保存）"))}">
+          <input class="b3-text-field spd-tags-input" style="width:180px" value="${esc((r.tags || []).join(","))}" placeholder="${esc(T(t, "tagsTip", "标签,逗号分隔"))}">
+        </div>
+      </div>
+      <div class="spd-ops">
+        <button class="b3-button b3-button--outline spd-copy">${esc(T(t, "copy", "复制"))}</button>
+        <button class="b3-button b3-button--outline spd-toggle">${r.active === false ? esc(T(t, "enable", "启用")) : esc(T(t, "disable", "停用"))}</button>
+        <button class="b3-button b3-button--outline spd-status" title="${esc(stateText)}">${esc(T(t, "verify", "核验"))}</button>
+        <button class="b3-button b3-button--outline spd-del">${esc(T(t, "delete", "删除"))}</button>
+      </div>
+    </div>`;
+  }
+  async refreshHeader(manual = false) {
+    if (!this.managerDialog) return;
+    const client = this.api();
+    if (!client) return;
+    const statsEl = this.managerDialog.element.querySelector(".spd-stats");
+    const userEl = this.managerDialog.element.querySelector(".spd-username");
+    try {
+      const { stats, accessToken } = await client.dashboard();
+      if (accessToken && accessToken !== this.store.config.token) {
+        await this.store.update((d) => d.config.token = accessToken);
+      }
+      if (stats.username && stats.username !== this.store.config.username) {
+        await this.store.update((d) => d.config.username = stats.username);
+      }
+      userEl.textContent = `${stats.username || this.store.config.username || "-"}@duck.com`;
+      const parts = [];
+      if (stats.forwarded !== void 0) parts.push(`${T(this.i18n, "statForwarded", "已转发")} ${stats.forwarded}`);
+      if (stats.blocked !== void 0) parts.push(`${T(this.i18n, "statBlocked", "已拦截")} ${stats.blocked}`);
+      if (stats.trackers !== void 0) parts.push(`${T(this.i18n, "statTrackers", "追踪拦截")} ${stats.trackers}`);
+      statsEl.textContent = parts.join(" · ") || (manual ? T(this.i18n, "noStats", "无统计数据") : T(this.i18n, "loadingStats", "统计加载中…"));
+    } catch (e) {
+      statsEl.textContent = `⚠️ ${this.errText(e)}`;
+    }
+  }
+  async generateAndCopy(fromDialog = false) {
+    const client = this.requireApi();
+    if (!client) return;
+    try {
+      const address = await client.generate();
+      this.store.addAddress(address, "generate");
+      try {
+        await navigator.clipboard.writeText(address);
+        siyuan.showMessage(`✅ ${address}（已复制）`);
+      } catch {
+        siyuan.showMessage(`✅ ${address}`);
+      }
+      if (fromDialog && this.managerDialog) this.renderList();
+      this.mirror.schedule();
+    } catch (e) {
+      siyuan.showMessage(`❌ ${this.errText(e)}`);
+    }
+  }
+  async toggleAddress(value) {
+    const client = this.api();
+    if (!client) return;
+    const rec = this.store.find(value);
+    const want = !((rec == null ? void 0 : rec.active) ?? true);
+    try {
+      const result = await client.setStatus(value, want);
+      this.store.patchAddress(value, { active: result });
+      siyuan.showMessage(`${value} → ${result ? T(this.i18n, "stateOn", "启用") : T(this.i18n, "stateOff", "停用")}`);
+      this.renderList();
+      this.mirror.schedule();
+    } catch (e) {
+      siyuan.showMessage(`❌ ${this.errText(e)}`);
+    }
+  }
+  async verifyOne(value) {
+    const client = this.api();
+    if (!client) return;
+    try {
+      const active = await client.getStatus(value);
+      this.store.patchAddress(value, { active });
+      siyuan.showMessage(`${value}: ${active ? T(this.i18n, "stateOn", "启用") : T(this.i18n, "stateOff", "停用")}`);
+      this.renderList();
+    } catch (e) {
+      siyuan.showMessage(`❌ ${this.errText(e)}`);
+    }
+  }
+  async batchVerifyStatus() {
+    const client = this.api();
+    if (!client) return;
+    const targets = this.store.addresses.filter((r) => !r.deleted);
+    if (!targets.length) return;
+    siyuan.showMessage(`${T(this.i18n, "batchStart", "开始核验")} ${targets.length} ${T(this.i18n, "batchCount", "条…")}`);
+    let ok = 0;
+    let fail = 0;
+    for (const r of targets) {
+      try {
+        const active = await client.getStatus(r.value);
+        this.store.patchAddress(r.value, { active });
+        ok++;
+      } catch {
+        fail++;
+      }
+      await new Promise((res) => setTimeout(res, 250));
+    }
+    siyuan.showMessage(`✅ ${T(this.i18n, "batchDone", "核验完成")}（${ok} ok, ${fail} fail）`);
+    this.renderList();
+  }
+  openImport() {
+    const t = this.i18n;
+    const dlg = new siyuan.Dialog({
+      title: T(t, "importTitle", "导入别名列表"),
+      content: `<div class="spd-import">
+        <div class="b3-label b3-typography">${esc(T(t, "importHint", "每行一个别名（支持 @duck.com 全称或仅前缀），也可粘贴 Qwacky 导出的 JSON："))}</div>
+        <textarea class="b3-text-field spd-import-text" rows="10" style="width:100%"></textarea>
+        <div class="spd-btnrow"><button class="b3-button spd-import-ok">${esc(T(t, "importBtn", "导入"))}</button></div>
+      </div>`,
+      width: "560px"
+    });
+    dlg.element.querySelector(".spd-import-ok").addEventListener("click", () => {
+      const text = dlg.element.querySelector(".spd-import-text").value;
+      const values = this.parseImport(text);
+      if (!values.length) return siyuan.showMessage(T(t, "importEmpty", "没有解析到有效地址"));
+      let n = 0;
+      for (const v of values) {
+        if (!this.store.find(v)) {
+          this.store.addAddress(v, "import");
+          n++;
+        }
+      }
+      siyuan.showMessage(`✅ ${T(t, "imported", "已导入")} ${n} ${T(t, "importedCount", "条")}`);
+      dlg.destroy();
+      this.renderList();
+      this.mirror.schedule();
+    });
+  }
+  parseImport(text) {
+    const out = [];
+    try {
+      const j = JSON.parse(text);
+      if (Array.isArray(j == null ? void 0 : j.addresses)) {
+        for (const a of j.addresses) {
+          const v = typeof a === "string" ? a : a == null ? void 0 : a.value;
+          if (v) out.push(v);
+        }
+      }
+    } catch {
+    }
+    if (!out.length) {
+      for (const line of text.split(/[\s,;]+/)) {
+        const v = line.trim();
+        if (!v) continue;
+        out.push(v.includes("@") ? v : `${v}@duck.com`);
+      }
+    }
+    return [...new Set(out.map((v) => v.toLowerCase()))].map((v) => v);
+  }
+  exportBackup() {
+    const blob = new Blob([this.store.exportJson()], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `private-duck-backup-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    siyuan.showMessage(T(this.i18n, "exported", "已导出备份 JSON"));
+  }
+}
+module.exports = PrivateDuckPlugin;

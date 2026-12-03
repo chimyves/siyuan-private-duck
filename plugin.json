@@ -1,0 +1,19 @@
+{
+  "name": "siyuan-private-duck",
+  "author": "chimyves",
+  "url": "https://github.com/chimyves/siyuan-private-duck",
+  "version": "0.1.0",
+  "minAppVersion": "3.8.10",
+  "backends": ["all"],
+  "frontends": ["desktop", "mobile", "browser-desktop", "browser-mobile", "desktop-window"],
+  "displayName": {
+    "default": "Private Duck Address Manager",
+    "zh_CN": "Private Duck 地址管家"
+  },
+  "description": {
+    "default": "Generate and manage DuckDuckGo Private Duck Addresses (@duck.com) inside SiYuan. Data syncs via SiYuan sync (S3/WebDAV), and mirrors to a SiYuan database.",
+    "zh_CN": "在思源笔记中生成并管理 DuckDuckGo 私有邮箱别名（@duck.com）。数据跟随思源同步（S3/WebDAV）多端同步，并自动镜像到思源数据库。"
+  },
+  "icon": "icon.png",
+  "keywords": ["duckduckgo", "duck.com", "email", "alias", "邮箱别名"]
+}

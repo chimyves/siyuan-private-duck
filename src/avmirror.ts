@@ -1,0 +1,337 @@
+import { fetchSyncPost, showMessage } from "siyuan";
+import { DuckAddress, MirrorConfig } from "./types";
+
+async function post<T = any>(url: string, data: any): Promise<T> {
+  const res: any = await fetchSyncPost(url, data);
+  if (res && res.code !== 0) throw new Error(res.msg || `kernel error ${res.code}`);
+  return res?.data as T;
+}
+
+/** 生成思源节点 ID：14 位时间戳 + '-' + 7 位随机 */
+export function genNodeID(): string {
+  const d = new Date();
+  const p = (n: number, l = 2) => String(n).padStart(l, "0");
+  const ts = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  let rand = "";
+  for (let i = 0; i < 7; i++) rand += chars[Math.floor(Math.random() * chars.length)];
+  return `${ts}-${rand}`;
+}
+
+const COL_DEFS: Array<{ name: string; type: string; field: "notes" | "tags" | "status" | "created" | "source" }> = [
+  { name: "备注", type: "text", field: "notes" },
+  { name: "标签", type: "mSelect", field: "tags" },
+  { name: "状态", type: "select", field: "status" },
+  { name: "创建时间", type: "date", field: "created" },
+  { name: "来源", type: "text", field: "source" },
+];
+
+const STATUS_ACTIVE = "启用";
+const STATUS_INACTIVE = "停用";
+
+export class AvMirror {
+  private plugin: any;
+  private syncing = false;
+  private pending = false;
+  private timer: any = null;
+  readonly debounceMs = 5000;
+
+  constructor(plugin: any) {
+    this.plugin = plugin;
+  }
+
+  private get mirror(): MirrorConfig {
+    return this.plugin.store.config.mirror;
+  }
+
+  /** 数据变更后调用：防抖触发同步 */
+  schedule(): void {
+    if (!this.mirror.enabled) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.sync(), this.debounceMs);
+  }
+
+  private cellValue(row: any, keyID?: string): any {
+    if (!keyID) return undefined;
+    const cell = (row.cells || []).find((c: any) => c.value?.keyID === keyID);
+    return cell?.value;
+  }
+
+  private textOf(v: any): string {
+    return v?.text?.content ?? "";
+  }
+
+  /** 别名值存于主键（block 类型列），detached 行读 block.content */
+  private addressOf(row: any): string {
+    const v = this.cellValue(row, this.mirror.keys?.address);
+    if (!v) return "";
+    return v.type === "block" ? (v.block?.content ?? "") : this.textOf(v);
+  }
+
+  /** 确保镜像数据库存在并嵌入文档，返回渲染结果（供 sync 复用，避免二次渲染） */
+  async ensure(): Promise<any | null> {
+    const m = this.mirror;
+    try {
+      if (m.avID) {
+        const rendered = await this.renderAv(m.avID, m.blockID);
+        if (rendered) {
+          await this.ensureKeys(rendered);
+          return rendered;
+        }
+      }
+    } catch (e) {
+      console.warn("mirror render failed, recreating:", e);
+    }
+    const created = await this.create();
+    if (!created) return null;
+    const rendered = await this.renderAv(this.mirror.avID!, this.mirror.blockID);
+    if (rendered) await this.ensureKeys(rendered);
+    return rendered;
+  }
+
+  private async renderAv(avID: string, blockID?: string): Promise<any> {
+    try {
+      const data = await post("/api/av/renderAttributeView", {
+        id: avID,
+        blockID: blockID || "",
+        pageSize: 100000,
+        createIfNotExist: false,
+      });
+      return data?.view ? data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async create(): Promise<boolean> {
+    // 1. 选一个可用笔记本
+    const nb = await post("/api/notebook/lsNotebooks", {});
+    const notebook = (nb?.notebooks || []).find((n: any) => !n.closed) || (nb?.notebooks || [])[0];
+    if (!notebook) {
+      showMessage("没有可用笔记本，无法创建数据库镜像");
+      return false;
+    }
+    // 2. 创建承载文档（已存在则按路径复用，保证部分失败后可恢复）
+    const docPath = "/🦆 Duck 地址管理";
+    let docID: string = "";
+    try {
+      docID = await post("/api/filetree/createDocWithMd", {
+        notebook: notebook.id,
+        path: docPath,
+        markdown: "由 Private Duck 地址管家自动维护，请勿删除文档中的数据库块。\n\n",
+      });
+    } catch {
+      docID = "";
+    }
+    if (!docID) {
+      try {
+        docID = await post("/api/filetree/getDocIdByHPath", { notebook: notebook.id, path: docPath });
+      } catch {
+        docID = "";
+      }
+    }
+    if (!docID) {
+      showMessage("创建镜像文档失败，请检查笔记本状态后重试");
+      return false;
+    }
+    // 3. 新建数据库（renderAttributeView createIfNotExist）
+    const avID = genNodeID();
+    const created = await post("/api/av/renderAttributeView", {
+      id: avID,
+      blockID: "",
+      pageSize: 10,
+      createIfNotExist: true,
+    });
+    if (!created?.view) {
+      showMessage("创建数据库失败");
+      return false;
+    }
+    // 4. 在文档中嵌入数据库块
+    const blockID = genNodeID();
+    await post("/api/block/insertBlock", {
+      dataType: "dom",
+      parentID: docID,
+      data: `<div data-node-id="${blockID}" data-node-type="NodeAttributeView" data-av-id="${avID}"></div>`,
+    });
+    // 5. 初始化列
+    const keys: MirrorConfig["keys"] = {};
+    for (const def of COL_DEFS) {
+      const keyID = genNodeID();
+      await post("/api/av/addAttributeViewKey", {
+        avID,
+        keyID,
+        keyName: def.name,
+        keyType: def.type,
+        keyIcon: "",
+        previousKeyID: "",
+      });
+      keys[def.field] = keyID;
+    }
+    const cfg = this.plugin.store.config;
+    cfg.mirror = { ...cfg.mirror, enabled: true, avID, docID, blockID, docPath, keys };
+    await this.plugin.store.persist();
+    showMessage("已创建思源数据库镜像（文档：🦆 Duck 地址管理）");
+    return true;
+  }
+
+  /** 确保列存在（换设备/数据恢复后 keyID 可能丢失，按列名补齐；同时记录主键列 ID） */
+  private async ensureKeys(rendered: any): Promise<void> {
+    const m = this.mirror;
+    const columns = rendered.view?.columns || [];
+    let dirty = false;
+    // 主键（block 类型）即别名值列
+    if (!m.keys?.address) {
+      const pk = columns.find((c: any) => c.type === "block");
+      if (pk) {
+        m.keys = m.keys || {};
+        m.keys.address = pk.id;
+        dirty = true;
+      }
+    }
+    for (const def of COL_DEFS) {
+      if (m.keys?.[def.field]) continue;
+      const found = columns.find((c: any) => c.name === def.name);
+      if (found) {
+        m.keys = m.keys || {};
+        m.keys[def.field] = found.id;
+        dirty = true;
+      } else {
+        const keyID = genNodeID();
+        await post("/api/av/addAttributeViewKey", {
+          avID: m.avID,
+          keyID,
+          keyName: def.name,
+          keyType: def.type,
+          keyIcon: "",
+          previousKeyID: "",
+        });
+        m.keys = m.keys || {};
+        m.keys[def.field] = keyID;
+        dirty = true;
+      }
+    }
+    if (dirty) await this.plugin.store.persist();
+  }
+
+  /** 全量比对同步：新增行/更新单元格/删除已删除行；不触碰用户手动添加的行和列 */
+  async sync(): Promise<void> {
+    if (this.syncing) {
+      this.pending = true;
+      return;
+    }
+    if (!this.mirror.enabled) return;
+    this.syncing = true;
+    try {
+      const m = this.mirror;
+      const rendered = await this.ensure();
+      if (!rendered) return;
+
+      const rows: any[] = rendered.view?.rows || [];
+      const byValue = new Map<string, any>();
+      for (const row of rows) {
+        const addr = this.addressOf(row);
+        if (addr) byValue.set(addr.toLowerCase(), row);
+      }
+
+      const live = this.plugin.store.addresses.filter((a: DuckAddress) => !a.deleted);
+      const deletedValues = new Set(
+        this.plugin.store.addresses.filter((a: DuckAddress) => a.deleted).map((a: DuckAddress) => a.value.toLowerCase())
+      );
+
+      // 删除：库中存在但真源已标记删除
+      const toRemove: string[] = [];
+      for (const [value, row] of byValue) {
+        if (deletedValues.has(value)) toRemove.push(row.id);
+      }
+      if (toRemove.length) {
+        await post("/api/av/removeAttributeViewBlocks", { avID: m.avID, srcIDs: toRemove });
+        for (const [value, row] of [...byValue]) {
+          if (toRemove.includes(row.id)) byValue.delete(value);
+        }
+      }
+
+      // 新增：真源有而库中没有
+      const missing = live.filter((a) => !byValue.has(a.value.toLowerCase()));
+      for (const a of missing) {
+        const itemID = genNodeID();
+        await post("/api/av/addAttributeViewBlocks", {
+          avID: m.avID,
+          blockID: m.blockID || "",
+          srcs: [{ id: itemID, itemID, isDetached: true, content: a.value }],
+          previousID: "",
+        });
+        await this.writeCells(m, itemID, a);
+      }
+
+      // 更新：已存在但字段有变化
+      for (const a of live) {
+        const row = byValue.get(a.value.toLowerCase());
+        if (!row) continue;
+        await this.updateIfNeeded(m, row, a);
+      }
+    } catch (e: any) {
+      console.error("av mirror sync failed:", e);
+      showMessage(`数据库镜像同步失败：${e?.message || e}`);
+    } finally {
+      this.syncing = false;
+      if (this.pending) {
+        this.pending = false;
+        this.schedule();
+      }
+    }
+  }
+
+  private async writeCells(m: MirrorConfig, itemID: string, a: DuckAddress): Promise<void> {
+    // 别名值已由 addAttributeViewBlocks 的 content 写入主键，这里只写其余列
+    await this.setCell(m, itemID, "notes", { type: "text", text: { content: a.notes || "" } });
+    await this.setCell(m, itemID, "tags", {
+      type: "mSelect",
+      mSelect: (a.tags || []).map((t, i) => ({ content: t, color: String((i % 17) + 1) })),
+    });
+    await this.setCell(m, itemID, "status", {
+      type: "select",
+      mSelect: [{ content: a.active === false ? STATUS_INACTIVE : STATUS_ACTIVE, color: a.active === false ? "2" : "1" }],
+    });
+    await this.setCell(m, itemID, "created", { type: "date", date: { content: a.timestamp, isNotEmpty: true } });
+    await this.setCell(m, itemID, "source", { type: "text", text: { content: a.source || "generate" } });
+  }
+
+  private async setCell(m: MirrorConfig, itemID: string, field: string, value: any): Promise<void> {
+    const keyID = m.keys?.[field];
+    if (!keyID) return;
+    const params: any = { avID: m.avID, keyID, value };
+    // 兼容新旧内核参数名
+    params.itemID = itemID;
+    params.rowID = itemID;
+    await post("/api/av/setAttributeViewBlockAttr", params);
+  }
+
+  private async updateIfNeeded(m: MirrorConfig, row: any, a: DuckAddress): Promise<void> {
+    const notesV = this.cellValue(row, m.keys?.notes);
+    if (this.textOf(notesV) !== (a.notes || "")) {
+      await this.setCell(m, row.id, "notes", { type: "text", text: { content: a.notes || "" } });
+    }
+    const tagsV = this.cellValue(row, m.keys?.tags);
+    const existingTags = (tagsV?.mSelect || []).map((o: any) => o.content).sort();
+    const wantTags = [...(a.tags || [])].sort();
+    if (JSON.stringify(existingTags) !== JSON.stringify(wantTags)) {
+      await this.setCell(m, row.id, "tags", {
+        type: "mSelect",
+        mSelect: (a.tags || []).map((t, i) => ({ content: t, color: String((i % 17) + 1) })),
+      });
+    }
+    const statusV = this.cellValue(row, m.keys?.status);
+    const statusText = (statusV?.mSelect || [])[0]?.content;
+    const wantStatus = a.active === false ? STATUS_INACTIVE : STATUS_ACTIVE;
+    if (statusText !== wantStatus) {
+      await this.setCell(m, row.id, "status", {
+        type: "select",
+        mSelect: [{ content: wantStatus, color: a.active === false ? "2" : "1" }],
+      });
+    }
+    const createdV = this.cellValue(row, m.keys?.created);
+    if (createdV?.date?.content !== a.timestamp) {
+      await this.setCell(m, row.id, "created", { type: "date", date: { content: a.timestamp, isNotEmpty: true } });
+    }
+  }
+}
