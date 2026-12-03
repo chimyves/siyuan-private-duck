@@ -15,11 +15,19 @@
 - **多端同步**：数据存储在 `data/storage/petal/siyuan-private-duck/data.json`，随思源 S3/WebDAV 同步；`onDataChanged` 感知其他设备的变更并自动合并（lastModified 新者胜，同秒编辑合并 notes/tags）
 - **登录**：支持邮箱验证码登录（loginlink → OTP → token），也可直接粘贴 Token
 
+## 入口
+
+- **左侧边栏 Dock 面板**（桌面端）：鸭子图标，面板内就是完整管理界面，右上角齿轮可打开插件设置
+- **插件设置**：设置 → 集市 → 已下载 → 本插件卡片上的齿轮按钮（用户名、Token、是否同步 Token、是否镜像到数据库）
+- **命令面板**：「打开 Duck 地址管理」「生成新 Duck 别名并复制」，可绑定快捷键
+
+未配置 Token 时，面板会直接给出「邮箱验证码登录」和「插件设置」两个入口。
+
 ## 安装
 
 1. 把 `dist` 目录的内容复制到 `工作空间/data/plugins/siyuan-private-duck/`（保持 `index.js` 在该目录下）
-2. 重启思源，设置 → 集市/插件 → 已下载 → 启用「Private Duck 地址管家」
-3. 首次使用：打开插件设置 → 「邮箱验证码登录」或粘贴 Token → 保存
+2. 重启思源，设置 → 集市 → 已下载 → 启用「Private Duck 地址管家」
+3. 首次使用：点左侧边栏的鸭子图标，在面板里选「邮箱验证码登录」；或在插件设置的 Access Token 一栏粘贴 Token 后点「保存」
 
 ## 命令
 
@@ -65,4 +73,9 @@ npm run build     # 产出 dist/
 npm run dev       # watch 模式
 ```
 
-目录：`src/api.ts`（DDG API，经内核 forwardProxy）、`src/store.ts`（合并存储）、`src/avmirror.ts`（思源数据库镜像）、`src/index.ts`（UI 与插件入口）。
+目录：`src/api.ts`（DDG API，经内核 forwardProxy）、`src/store.ts`（合并存储）、`src/avmirror.ts`（思源数据库镜像）、`src/icon.ts`（Dock 图标）、`src/index.ts`（设置、面板与插件入口）。
+
+### 两个容易踩的框架约定
+
+- Dock 的 `icon` 必须是**不带 `#` 的裸 id**（如 `iconSpdDuck`）：思源在 `Tab.ts` 里自行拼接 `xlink:href="#${icon}"`，带 `#` 会变成 `##…` 而显示空白
+- 插件卡片上的设置按钮只在 `hasPluginSetting(plugin)` 为真时出现，即插件实例有 `setting` 对象或重写了 `openSetting`：按官方方式 `this.setting = new Setting(...)` 并用 `addItem` 添加设置项即可，不要自己起名（如 `openSettings`）

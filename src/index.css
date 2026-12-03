@@ -43,6 +43,31 @@
   align-items: center;
 }
 
+.spd-setting {
+  padding: 4px 8px;
+}
+
+.spd-setting svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+
+.spd-empty-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.spd-empty-hint {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.spd-empty-actions {
+  justify-content: center;
+  margin-top: 10px;
+}
+
 .spd-list {
   display: flex;
   flex-direction: column;

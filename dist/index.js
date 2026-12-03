@@ -1,5 +1,8 @@
 "use strict";
 const siyuan = require("siyuan");
+const DUCK_ICON_SVG = `<symbol id="iconSpdDuck" viewBox="0 0 32 32">
+<path fill="currentColor" d="M19.5 3.5a6.5 6.5 0 1 1 0 13a6.5 6.5 0 1 1 0-13zM27.2 10.2a3.2 2.1 0 1 1 0 4.2a3.2 2.1 0 1 1 0-4.2zM22.5 14.5C25.8 16.2 27 20 25.2 23.6 23.8 26.6 20 28.6 15 28.6 10.6 28.6 7 27.4 4.9 24.6 4 23.5 3.3 22 2.4 20.4 4.8 20.7 7.4 19.6 9.9 18.4 13 16.8 17.2 15.6 22.5 14.5zM21.8 6.7a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z"/>
+</symbol>`;
 async function post$1(url, data) {
   const res = await siyuan.fetchSyncPost(url, data);
   return res || { code: -1, msg: "empty response", data: null };
@@ -598,9 +601,6 @@ function fmtTime(ts) {
     return String(ts);
   }
 }
-const DUCK_ICON_SVG = `<symbol id="iconSpdDuck" viewBox="0 0 32 32">
-<path fill-rule="evenodd" d="M20.5 3.5a7.5 7.5 0 1 0 2.9 14.42c.9-.36 1.93-.28 2.74.24l3.76 2.44c.66.4 1.5-.1 1.5-.9V13c0-.55-.45-1-1-1h-2.9A7.5 7.5 0 0 0 20.5 3.5zM22.6 7.9a1.7 1.7 0 1 1 0 3.4 1.7 1.7 0 0 1 0-3.4zM4.5 28.5c0-5.2 5.4-9 12-9 2.5 0 4.8.6 6.7 1.6-1.1.9-1.8 2.2-1.8 3.7v3.7z"/>
-</symbol>`;
 class PrivateDuckPlugin extends siyuan.Plugin {
   constructor() {
     super(...arguments);
@@ -613,6 +613,7 @@ class PrivateDuckPlugin extends siyuan.Plugin {
   async onload() {
     this.store = new DuckStore(this);
     this.mirror = new AvMirror(this);
+    this.initSetting();
     await this.store.load();
     this.addCommand({
       langKey: "spdOpenManager",
@@ -633,7 +634,8 @@ class PrivateDuckPlugin extends siyuan.Plugin {
         config: {
           position: "LeftTop",
           size: { width: 280, height: 200 },
-          icon: "#iconSpdDuck",
+          // 框架自行拼接 href="#${icon}"，这里必须是裸 id，不能带 #
+          icon: "iconSpdDuck",
           title: T(this.i18n, "dockTitle", "Duck 地址管理")
         },
         data: {},
@@ -651,19 +653,142 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     }
   }
   onunload() {
+    var _a;
     if (this.managerDialog) {
       this.managerDialog.destroy();
       this.managerDialog = null;
     }
+    (_a = this.setting) == null ? void 0 : _a.close();
   }
   /** petal 数据被其他设备同步/其他窗口修改时触发 */
   async onDataChanged() {
     await this.store.load();
-    if (this.managerDialog) this.renderList();
+    this.renderList();
+    this.refreshHeader();
     if (this.store.config.mirror.enabled && this.store.config.token) {
       this.mirror.schedule();
     }
   }
+  /* ───────────── 设置 ───────────── */
+  /** 用官方 Setting + addItem 搭建设置项；不重写 openSetting，直接用基类打开 this.setting */
+  initSetting() {
+    const t = this.i18n;
+    this.setting = new siyuan.Setting({
+      width: "620px",
+      confirmCallback: () => this.saveSettings()
+    });
+    this.setting.addItem({
+      title: T(t, "setUsername", "Duck 用户名（不含 @duck.com）"),
+      direction: "row",
+      createActionElement: () => {
+        const input = document.createElement("input");
+        input.className = "b3-text-field";
+        input.placeholder = "yourname";
+        input.value = this.store.config.username || "";
+        this.setUserInput = input;
+        return input;
+      }
+    });
+    this.setting.addItem({
+      title: T(t, "setToken", "Access Token"),
+      description: T(t, "setTokenHint", "验证码登录后自动填入；也可以从 Qwacky 设置里复制，或在浏览器登录 duckduckgo.com/email 后抓取请求头里的 Authorization: Bearer 值。留空保存即退出登录。"),
+      direction: "row",
+      createActionElement: () => {
+        const verify = document.createElement("button");
+        verify.className = "b3-button b3-button--outline";
+        verify.textContent = T(t, "verifyToken", "验证 Token");
+        verify.addEventListener("click", () => this.verifyTokenInput(verify));
+        const token = document.createElement("input");
+        token.className = "b3-text-field fn__flex-1";
+        token.type = "password";
+        token.placeholder = "Bearer token";
+        token.value = this.store.config.token || "";
+        this.setTokenInput = token;
+        const row = document.createElement("div");
+        row.className = "fn__flex";
+        row.style.gap = "8px";
+        row.append(token, verify);
+        const wrap = document.createElement("div");
+        wrap.append(row);
+        return wrap;
+      }
+    });
+    this.setting.addItem({
+      title: T(t, "otpLogin", "邮箱验证码登录"),
+      description: T(t, "otpLoginHint", "验证码会发到该 Duck 地址的转发邮箱；登录成功后自动填入用户名和 Token，再点「保存」。"),
+      direction: "row",
+      createActionElement: () => {
+        const btn = document.createElement("button");
+        btn.className = "b3-button b3-button--outline";
+        btn.textContent = T(t, "openLogin", "打开登录窗口");
+        btn.addEventListener("click", () => this.openLogin());
+        const wrap = document.createElement("div");
+        wrap.append(btn);
+        return wrap;
+      }
+    });
+    const switchItem = (title, description, isChecked, onOpen) => {
+      this.setting.addItem({
+        title,
+        description,
+        direction: "column",
+        createActionElement: () => {
+          const input = document.createElement("input");
+          input.className = "b3-switch";
+          input.type = "checkbox";
+          input.checked = isChecked();
+          onOpen(input);
+          return input;
+        }
+      });
+    };
+    switchItem(
+      T(t, "setSyncToken", "将 Token 同步到其他设备"),
+      T(t, "setSyncTokenHint", "随思源同步（S3/WebDAV）一并同步；关闭后 Token 只保存在本机，换设备需重新登录。"),
+      () => !!this.store.config.syncToken,
+      (el) => this.setSyncTokenInput = el
+    );
+    switchItem(
+      T(t, "setMirror", "自动镜像到思源数据库"),
+      T(t, "setMirrorHint", "别名变更后自动写入思源数据库（文档「🦆 Duck 地址管理」），可在该数据库里手动添加关联列。"),
+      () => !!this.store.config.mirror.enabled,
+      (el) => this.setMirrorInput = el
+    );
+  }
+  /** Setting「保存」按钮的回调；返回后框架自动关闭对话框，出错则保持打开 */
+  async saveSettings() {
+    await this.store.update((d) => {
+      d.config.username = this.setUserInput.value.trim();
+      d.config.token = this.setTokenInput.value.trim();
+      d.config.syncToken = this.setSyncTokenInput.checked;
+      d.config.mirror.enabled = this.setMirrorInput.checked;
+    });
+    siyuan.showMessage(T(this.i18n, "saved", "已保存"));
+    this.renderList();
+    this.refreshHeader();
+    if (this.store.config.mirror.enabled && this.store.config.token) {
+      this.mirror.schedule();
+    }
+  }
+  /** 校验设置窗口里填写的 Token，并把账号用户名回填；不落盘，落盘走「保存」 */
+  async verifyTokenInput(button) {
+    const token = this.setTokenInput.value.trim();
+    if (!token) {
+      siyuan.showMessage(T(this.i18n, "tokenEmpty", "Token 不能为空"));
+      return;
+    }
+    button.disabled = true;
+    try {
+      const { stats } = await new DuckClient(token).dashboard();
+      if (stats.username) this.setUserInput.value = stats.username;
+      siyuan.showMessage(`✅ ${T(this.i18n, "tokenValid", "Token 有效")}（${stats.username || "ok"}）`);
+    } catch (e) {
+      siyuan.showMessage(`❌ ${this.errText(e)}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+  /* ───────────── 登录 ───────────── */
   api() {
     const token = this.store.config.token;
     if (!token) return null;
@@ -673,93 +798,13 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     const client = this.api();
     if (!client) {
       siyuan.showMessage(T(this.i18n, "needToken", "请先在设置中配置 Token 或登录"));
-      this.openSettings();
+      this.openSetting();
     }
     return client;
   }
   errText(e) {
     if (e instanceof DuckApiError) return e.message;
     return (e == null ? void 0 : e.message) || String(e);
-  }
-  openSettings() {
-    const dlg = new siyuan.Dialog({
-      title: T(this.i18n, "settingsTitle", "Private Duck 地址管家 · 设置"),
-      content: this.settingsHtml(),
-      width: "620px",
-      destroyCallback: () => {
-      }
-    });
-    const el = dlg.element;
-    const q = (sel) => el.querySelector(sel);
-    q(".spd-set-user").value = this.store.config.username || "";
-    q(".spd-set-token").value = this.store.config.token || "";
-    q(".spd-set-sync-token").checked = !!this.store.config.syncToken;
-    q(".spd-set-mirror").checked = !!this.store.config.mirror.enabled;
-    q(".spd-set-save").addEventListener("click", async () => {
-      await this.store.update((d) => {
-        d.config.username = q(".spd-set-user").value.trim();
-        d.config.token = q(".spd-set-token").value.trim();
-        d.config.syncToken = q(".spd-set-sync-token").checked;
-        d.config.mirror.enabled = q(".spd-set-mirror").checked;
-      });
-      if (this.store.config.mirror.enabled && this.store.config.token) {
-        this.mirror.schedule();
-      }
-      siyuan.showMessage(T(this.i18n, "saved", "已保存"));
-      dlg.destroy();
-    });
-    q(".spd-set-login").addEventListener("click", () => {
-      dlg.destroy();
-      this.openLogin();
-    });
-    q(".spd-set-verify").addEventListener("click", async () => {
-      const token = q(".spd-set-token").value.trim();
-      if (!token) {
-        siyuan.showMessage("Token 不能为空");
-        return;
-      }
-      try {
-        const client = new DuckClient(token);
-        const { stats } = await client.dashboard();
-        await this.store.update((d) => {
-          d.config.token = token;
-          if (stats.username) d.config.username = stats.username;
-        });
-        siyuan.showMessage(`✅ Token 有效（${stats.username || "已验证"}）`);
-      } catch (e) {
-        siyuan.showMessage(`❌ ${this.errText(e)}`);
-      }
-    });
-  }
-  settingsHtml() {
-    const t = this.i18n;
-    return `<div class="spd-settings">
-      <div class="b3-label">${esc(T(t, "setAccount", "Duck 账户"))}</div>
-      <label class="fn__flex b3-label">
-        <div class="fn__flex-1">${esc(T(t, "setUsername", "用户名（不含 @duck.com）"))}</div>
-        <input class="b3-text-field spd-set-user" style="width:220px" placeholder="yourname">
-      </label>
-      <label class="fn__flex b3-label">
-        <div class="fn__flex-1">${esc(T(t, "setToken", "Access Token"))}</div>
-        <input class="b3-text-field spd-set-token" type="password" style="width:220px" placeholder="Bearer token">
-      </label>
-      <div class="b3-label b3-typography">${esc(T(t, "setTokenHint", "获取方式：① 用下方「邮箱验证码登录」；② 已装 Qwacky 可从其设置复制；③ 浏览器登录 duckduckgo.com/email 后抓取任意请求的 Authorization 头。"))}</div>
-      <div class="b3-label">${esc(T(t, "setOptions", "选项"))}</div>
-      <label class="fn__flex b3-label">
-        <div class="fn__flex-1">${esc(T(t, "setSyncToken", "将 Token 同步到其他设备（随思源 S3 同步）"))}</div>
-        <input type="checkbox" class="b3-switch spd-set-sync-token">
-      </label>
-      <label class="fn__flex b3-label">
-        <div class="fn__flex-1">${esc(T(t, "setMirror", "自动镜像到思源数据库"))}</div>
-        <input type="checkbox" class="b3-switch spd-set-mirror">
-      </label>
-      <div class="spd-btnrow">
-        <button class="b3-button b3-button--outline spd-set-login">${esc(T(t, "otpLogin", "邮箱验证码登录"))}</button>
-        <button class="b3-button b3-button--outline spd-set-verify">${esc(T(t, "verifyToken", "验证 Token"))}</button>
-        <span class="fn__flex-1"></span>
-        <button class="b3-button spd-set-save">${esc(T(t, "save", "保存"))}</button>
-      </div>
-    </div>`;
   }
   openLogin() {
     const t = this.i18n;
@@ -789,10 +834,10 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     const user = () => q(".spd-login-user").value.trim();
     el.querySelector(".spd-send-otp").addEventListener("click", async () => {
       const u = user();
-      if (!u) return siyuan.showMessage("请先填写用户名");
+      if (!u) return siyuan.showMessage(T(t, "needUsername", "请先填写用户名"));
       try {
         await DuckClient.requestLoginLink(u);
-        siyuan.showMessage(`✅ 验证码已发送到 ${u} 的转发邮箱`);
+        siyuan.showMessage(`✅ ${T(t, "otpSent", "验证码已发送到")} ${u} ${T(t, "otpSentTo", "的转发邮箱")}`);
       } catch (e) {
         siyuan.showMessage(`❌ ${this.errText(e)}`);
       }
@@ -800,25 +845,25 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     el.querySelector(".spd-do-login").addEventListener("click", async () => {
       const u = user();
       const otp = q(".spd-login-otp").value.trim();
-      if (!u || !otp) return siyuan.showMessage("请填写用户名和验证码");
+      if (!u || !otp) return siyuan.showMessage(T(t, "needUserOtp", "请填写用户名和验证码"));
       try {
         const token = await DuckClient.login(u, otp);
         let username = u;
+        let savedToken = token;
         try {
-          const client = new DuckClient(token);
-          const { stats, accessToken } = await client.dashboard();
+          const { stats, accessToken } = await new DuckClient(token).dashboard();
           if (stats.username) username = stats.username;
-          if (accessToken) return void await this.finishLogin(dlg, username, accessToken);
+          if (accessToken) savedToken = accessToken;
         } catch {
         }
-        await this.finishLogin(dlg, username, token);
+        await this.finishLogin(dlg, username, savedToken);
       } catch (e) {
         siyuan.showMessage(`❌ ${this.errText(e)}`);
       }
     });
     el.querySelector(".spd-save-token").addEventListener("click", async () => {
       const token = q(".spd-login-token").value.trim();
-      if (!token) return siyuan.showMessage("Token 不能为空");
+      if (!token) return siyuan.showMessage(T(t, "tokenEmpty", "Token 不能为空"));
       await this.finishLogin(dlg, this.store.config.username || user(), token);
     });
   }
@@ -829,9 +874,19 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     });
     siyuan.showMessage(`✅ ${T(this.i18n, "loginOk", "登录成功")}`);
     dlg.destroy();
+    this.syncSettingInputs();
+    this.renderList();
+    this.refreshHeader();
     this.mirror.schedule();
   }
-  /** 把管理界面挂载到容器（Dock 面板或对话框），多容器共享同一套渲染 */
+  /** 设置窗口如果正开着（从设置里点的登录），把当前配置回填进去 */
+  syncSettingInputs() {
+    if (!this.setUserInput) return;
+    this.setUserInput.value = this.store.config.username || "";
+    this.setTokenInput.value = this.store.config.token || "";
+  }
+  /* ───────────── 管理界面（Dock 面板 / 弹出对话框共用） ───────────── */
+  /** 把管理界面挂载到容器，多容器共享同一套渲染 */
   mountManagerUI(root, dock = false) {
     root.innerHTML = this.managerHtml();
     if (dock) root.classList.add("spd-dock-host");
@@ -841,7 +896,6 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     this.renderList();
   }
   openManager() {
-    if (!this.requireApi()) return;
     if (this.managerDialog) {
       this.managerDialog.destroy();
     }
@@ -862,10 +916,11 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     return `<div class="spd-wrap">
       <div class="spd-header">
         <div class="spd-account">
-          <span class="spd-username">${esc(this.store.config.username || "-")}@duck.com</span>
-          <span class="spd-stats b3-typography">${esc(T(t, "loadingStats", "统计加载中…"))}</span>
+          <span class="spd-username"></span>
+          <span class="spd-stats b3-typography"></span>
         </div>
         <div class="spd-btnrow">
+          <button class="b3-button b3-button--text spd-setting" title="${esc(T(t, "openSetting", "插件设置"))}"><svg><use xlink:href="#iconSettings"></use></svg></button>
           <button class="b3-button b3-button--outline spd-refresh-stats">${esc(T(t, "refreshStats", "刷新账户"))}</button>
           <button class="b3-button spd-generate">${esc(T(t, "generate", "生成新别名"))}</button>
         </div>
@@ -898,6 +953,7 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       this.filterMode = e.target.value;
       this.renderList();
     });
+    q(".spd-setting").addEventListener("click", () => this.openSetting());
     q(".spd-generate").addEventListener("click", () => this.generateAndCopy());
     q(".spd-refresh-stats").addEventListener("click", () => this.refreshHeader(true));
     q(".spd-import").addEventListener("click", () => this.openImport());
@@ -906,6 +962,8 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     listEl.addEventListener("click", async (ev) => {
       const btn = ev.target.closest("button");
       if (!btn) return;
+      if (btn.classList.contains("spd-empty-setting")) return void this.openSetting();
+      if (btn.classList.contains("spd-empty-login")) return void this.openLogin();
       const rowEl = btn.closest(".spd-row");
       const value = rowEl == null ? void 0 : rowEl.dataset.value;
       if (!value) return;
@@ -950,12 +1008,17 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       }
     });
   }
+  /** 仍挂在文档中的管理界面容器（已关闭的对话框自动剔除） */
+  liveRoots() {
+    const roots = [];
+    for (const root of this.uiRoots) {
+      if (root.isConnected) roots.push(root);
+      else this.uiRoots.delete(root);
+    }
+    return roots;
+  }
   renderList() {
-    for (const root of [...this.uiRoots]) {
-      if (!root.isConnected) {
-        this.uiRoots.delete(root);
-        continue;
-      }
+    for (const root of this.liveRoots()) {
       this.renderListInto(root);
     }
   }
@@ -963,6 +1026,11 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     const listEl = root.querySelector(".spd-list");
     const footerEl = root.querySelector(".spd-footer");
     if (!listEl || !footerEl) return;
+    if (!this.store.config.token) {
+      listEl.innerHTML = this.needLoginHtml();
+      footerEl.textContent = "";
+      return;
+    }
     let records = this.store.addresses;
     if (this.filterMode === "trash") {
       records = records.filter((r) => r.deleted);
@@ -985,6 +1053,18 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       listEl.innerHTML = shown.map((r) => this.rowHtml(r)).join("");
     }
     footerEl.textContent = (records.length > MAX ? T(this.i18n, "footerMore", "显示前 ${n} 条，共 ${total} 条") : T(this.i18n, "footer", "共 ${total} 条")).replace("${n}", String(MAX)).replace("${total}", String(records.length)) + ` · ${T(this.i18n, "footerStorage", "数据随思源同步多端同步")}`;
+  }
+  /** 未配置 Token 时的面板内容：给出登录和设置两个入口 */
+  needLoginHtml() {
+    const t = this.i18n;
+    return `<div class="spd-empty">
+      <div class="spd-empty-title">${esc(T(t, "needLogin", "尚未登录 DuckDuckGo Email Protection"))}</div>
+      <div class="spd-empty-hint">${esc(T(t, "needLoginHint", "在插件设置里粘贴 Token，或用邮箱验证码登录。"))}</div>
+      <div class="spd-btnrow spd-empty-actions">
+        <button class="b3-button b3-button--outline spd-empty-login">${esc(T(t, "otpLogin", "邮箱验证码登录"))}</button>
+        <button class="b3-button spd-empty-setting">${esc(T(t, "openSetting", "插件设置"))}</button>
+      </div>
+    </div>`;
   }
   rowHtml(r) {
     const t = this.i18n;
@@ -1020,11 +1100,23 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       </div>
     </div>`;
   }
+  /** 刷新所有已挂载界面的账号与统计；未配置 Token 时显示未登录 */
   async refreshHeader(manual = false) {
-    const targets = [...this.uiRoots].filter((r) => r.isConnected);
+    const targets = this.liveRoots();
     if (!targets.length) return;
+    const setHeader = (userText, statsText) => {
+      for (const root of targets) {
+        const userEl = root.querySelector(".spd-username");
+        const statsEl = root.querySelector(".spd-stats");
+        if (userEl) userEl.textContent = userText;
+        if (statsEl) statsEl.textContent = statsText;
+      }
+    };
     const client = this.api();
-    if (!client) return;
+    if (!client) {
+      setHeader("", T(this.i18n, "notLoggedIn", "未登录"));
+      return;
+    }
     try {
       const { stats, accessToken } = await client.dashboard();
       if (accessToken && accessToken !== this.store.config.token) {
@@ -1038,21 +1130,12 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       if (stats.blocked !== void 0) parts.push(`${T(this.i18n, "statBlocked", "已拦截")} ${stats.blocked}`);
       if (stats.trackers !== void 0) parts.push(`${T(this.i18n, "statTrackers", "追踪拦截")} ${stats.trackers}`);
       const statsText = parts.join(" · ") || (manual ? T(this.i18n, "noStats", "无统计数据") : T(this.i18n, "loadingStats", "统计加载中…"));
-      const userText = `${stats.username || this.store.config.username || "-"}@duck.com`;
-      for (const root of targets) {
-        const statsEl = root.querySelector(".spd-stats");
-        const userEl = root.querySelector(".spd-username");
-        if (statsEl) statsEl.textContent = statsText;
-        if (userEl) userEl.textContent = userText;
-      }
+      setHeader(`${stats.username || this.store.config.username || "-"}@duck.com`, statsText);
     } catch (e) {
-      const errText = `⚠️ ${this.errText(e)}`;
-      for (const root of targets) {
-        const statsEl = root.querySelector(".spd-stats");
-        if (statsEl) statsEl.textContent = errText;
-      }
+      setHeader(`${this.store.config.username || "-"}@duck.com`, `⚠️ ${this.errText(e)}`);
     }
   }
+  /* ───────────── 操作 ───────────── */
   async generateAndCopy() {
     const client = this.requireApi();
     if (!client) return;
