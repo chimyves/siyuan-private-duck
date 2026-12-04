@@ -96,7 +96,7 @@ export class DuckClient {
   }
 
   /** 获取 dashboard：用户信息 + 统计 */
-  async dashboard(): Promise<{ stats: DashboardStats; accessToken?: string }> {
+  async dashboard(): Promise<{ stats: DashboardStats }> {
     const r = await forward(`${DDG}/email/dashboard`, { headers: this.authHeaders() });
     if (r.status !== 200) throw mapStatusError(r.status, `获取账户信息失败（HTTP ${r.status}）`);
     const s = r.body?.stats || {};
@@ -106,7 +106,7 @@ export class DuckClient {
       if (typeof v === "number") counts[k] = v;
     }
     const stats: DashboardStats = { username: r.body?.user?.username, counts };
-    return { stats, accessToken: r.body?.user?.access_token };
+    return { stats };
   }
 
   /** 查询单个别名启用状态 */

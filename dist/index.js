@@ -75,7 +75,7 @@ class DuckClient {
   }
   /** 获取 dashboard：用户信息 + 统计 */
   async dashboard() {
-    var _a, _b, _c, _d, _e;
+    var _a, _b, _c;
     const r = await forward(`${DDG}/email/dashboard`, { headers: this.authHeaders() });
     if (r.status !== 200) throw mapStatusError(r.status, `获取账户信息失败（HTTP ${r.status}）`);
     const s = ((_a = r.body) == null ? void 0 : _a.stats) || {};
@@ -84,7 +84,7 @@ class DuckClient {
       if (typeof v === "number") counts[k] = v;
     }
     const stats = { username: (_c = (_b = r.body) == null ? void 0 : _b.user) == null ? void 0 : _c.username, counts };
-    return { stats, accessToken: (_e = (_d = r.body) == null ? void 0 : _d.user) == null ? void 0 : _e.access_token };
+    return { stats };
   }
   /** 查询单个别名启用状态 */
   async getStatus(address) {
@@ -1139,10 +1139,14 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       }
     });
   }
-  /** 用 Token 取一次 dashboard：得到规范的用户名和 access_token。Token 无效时这里会抛错 */
+  /**
+   * 用 Token 取一次 dashboard：核实有效性并拿到规范的用户名。
+   * 返回的仍是传入的 Token——/auth/login 签发的就是长效 access_token（Qwacky 等客户端直接用它）；
+   * dashboard 里的 user.access_token 不是调 API 用的那个，存它会导致之后一律 401 invalid_token。
+   */
   async resolveAccount(username, token) {
-    const { stats, accessToken } = await new DuckClient(token).dashboard();
-    return { username: stats.username || username, token: accessToken || token };
+    const { stats } = await new DuckClient(token).dashboard();
+    return { username: stats.username || username, token };
   }
   async finishLogin(dlg, account) {
     await this.store.upsertAccount(account.username, account.token);
@@ -1453,14 +1457,8 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       return;
     }
     try {
-      const { stats, accessToken } = await client.dashboard();
+      const { stats } = await client.dashboard();
       if (((_a = this.store.activeAccount) == null ? void 0 : _a.username) !== account.username) return;
-      if (accessToken && accessToken !== account.token && (!stats.username || stats.username === account.username)) {
-        await this.store.update((d) => {
-          const a = d.config.accounts.find((x) => x.username === account.username);
-          if (a) a.token = accessToken;
-        });
-      }
       const labels = {
         emails_forwarded: T(this.i18n, "statForwarded", "已转发"),
         emails_blocked: T(this.i18n, "statBlocked", "已拦截"),

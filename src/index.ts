@@ -404,10 +404,14 @@ export default class PrivateDuckPlugin extends Plugin {
     });
   }
 
-  /** 用 Token 取一次 dashboard：得到规范的用户名和 access_token。Token 无效时这里会抛错 */
+  /**
+   * 用 Token 取一次 dashboard：核实有效性并拿到规范的用户名。
+   * 返回的仍是传入的 Token——/auth/login 签发的就是长效 access_token（Qwacky 等客户端直接用它）；
+   * dashboard 里的 user.access_token 不是调 API 用的那个，存它会导致之后一律 401 invalid_token。
+   */
   private async resolveAccount(username: string, token: string): Promise<{ username: string; token: string }> {
-    const { stats, accessToken } = await new DuckClient(token).dashboard();
-    return { username: stats.username || username, token: accessToken || token };
+    const { stats } = await new DuckClient(token).dashboard();
+    return { username: stats.username || username, token };
   }
 
   private async finishLogin(dlg: Dialog, account: { username: string; token: string }): Promise<void> {
@@ -766,16 +770,9 @@ export default class PrivateDuckPlugin extends Plugin {
       return;
     }
     try {
-      const { stats, accessToken } = await client.dashboard();
+      const { stats } = await client.dashboard();
       // 等待期间用户可能已经切走了账号，这时不能再按旧账号的结果刷新头部
       if (this.store.activeAccount?.username !== account.username) return;
-      // 服务端说这个 Token 属于别的账号：本地记录对不上，不拿它改写任何账号的 Token
-      if (accessToken && accessToken !== account.token && (!stats.username || stats.username === account.username)) {
-        await this.store.update((d) => {
-          const a = d.config.accounts.find((x) => x.username === account.username);
-          if (a) a.token = accessToken;
-        });
-      }
       // 统计字段名没有公开文档：认识的键用本地化标签，其余数值项按键名原样展示
       const labels: Record<string, string> = {
         emails_forwarded: T(this.i18n, "statForwarded", "已转发"),
