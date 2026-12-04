@@ -208,7 +208,8 @@ export class AvMirror {
       if (!notebook) return;
       const folderID = await this.ensureFolderDoc(notebook);
       if (!folderID) return;
-      await post("/api/filetree/moveDocs", { fromIDs: [m.docID], toID: folderID });
+      // 按 ID 移动要用 moveDocsByID（moveDocs 的参数是 fromPaths/toNotebook/toPath）
+      await post("/api/filetree/moveDocsByID", { fromIDs: [m.docID], toID: folderID });
       m.docPath = MIRROR_DOC_PATH;
       await this.plugin.store.persist();
       showMessage("数据库镜像已移到「🦆 Duck」文件夹下");

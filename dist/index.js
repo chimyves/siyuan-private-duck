@@ -535,7 +535,7 @@ class AvMirror {
       if (!notebook) return;
       const folderID = await this.ensureFolderDoc(notebook);
       if (!folderID) return;
-      await post("/api/filetree/moveDocs", { fromIDs: [m.docID], toID: folderID });
+      await post("/api/filetree/moveDocsByID", { fromIDs: [m.docID], toID: folderID });
       m.docPath = MIRROR_DOC_PATH;
       await this.plugin.store.persist();
       siyuan.showMessage("数据库镜像已移到「🦆 Duck」文件夹下");
