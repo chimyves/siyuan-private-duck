@@ -95,8 +95,8 @@ export class DuckClient {
     return `${address}@duck.com`;
   }
 
-  /** 获取 dashboard：用户信息 + 统计 */
-  async dashboard(): Promise<{ stats: DashboardStats }> {
+  /** 获取 dashboard：用户信息 + 统计。只认 /auth/login 的会话 Token（30 分钟 JWT），返回长效 access_token */
+  async dashboard(): Promise<{ stats: DashboardStats; accessToken?: string }> {
     const r = await forward(`${DDG}/email/dashboard`, { headers: this.authHeaders() });
     if (r.status !== 200) throw mapStatusError(r.status, `获取账户信息失败（HTTP ${r.status}）`);
     const s = r.body?.stats || {};
@@ -106,7 +106,15 @@ export class DuckClient {
       if (typeof v === "number") counts[k] = v;
     }
     const stats: DashboardStats = { username: r.body?.user?.username, counts };
-    return { stats };
+    return { stats, accessToken: r.body?.user?.access_token };
+  }
+
+  /** 用一次无副作用的查询核实长效 access_token 是否可用（dashboard 只认会话 Token） */
+  async probe(): Promise<boolean> {
+    const r = await forward(`${DDG}/email/addresses?address=duck-manage-probe@duck.com`, { headers: this.authHeaders() });
+    if (r.status === 401) return false;
+    if (r.status === 200 || r.status === 404) return true;
+    throw mapStatusError(r.status, `校验 Token 失败（HTTP ${r.status}）`);
   }
 
   /** 查询单个别名启用状态 */

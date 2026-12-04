@@ -112,6 +112,16 @@ export class DuckStore {
       if (raw.username && mirror.token && !localTokens.has(raw.username)) localTokens.set(raw.username, mirror.token);
       cfg.accounts = cfg.accounts.map((a) => ({ ...a, token: localTokens.get(a.username) || a.token }));
     }
+    // 会话 Token（/auth/login 的 30 分钟 JWT）只在本机，用来读 dashboard 统计
+    const sessions: Record<string, string> = mirror.sessions && typeof mirror.sessions === "object" ? mirror.sessions : {};
+    for (const a of cfg.accounts) {
+      if (!a.sessionToken && sessions[a.username]) a.sessionToken = sessions[a.username];
+      // 0.4.1–0.4.4 把会话 JWT 当成长效 Token 存了：挪到 sessionToken，token 留空等 dashboard 补回
+      if (a.token && a.token.split(".").length === 3) {
+        a.sessionToken = a.token;
+        a.token = "";
+      }
+    }
     this.data.config = cfg;
     // 镜像里记的当前账号还在就用它，否则用第一个
     this.activeUsername =
@@ -125,10 +135,11 @@ export class DuckStore {
   /** 写入 petal 同步文件 + 本机镜像（同步文件内容无变化时跳过写入，避免同步回写循环） */
   async persist(): Promise<void> {
     const { accounts, syncToken, ...rest } = this.data.config;
+    // 会话 Token 只在本机，不写进同步文件；不同步 Token 时长效 Token 也只留用户名
+    const publicAccounts = accounts.map((a) => ({ username: a.username, token: syncToken ? a.token : "" }));
     const publicData: DuckData = {
       version: this.data.version,
-      // 不同步 Token 时，同步文件里的账号只留用户名
-      config: { ...rest, syncToken, accounts: syncToken ? accounts : accounts.map((a) => ({ ...a, token: "" })) },
+      config: { ...rest, syncToken, accounts: publicAccounts },
       addresses: this.data.addresses,
     };
     const json = JSON.stringify(publicData);
@@ -141,10 +152,13 @@ export class DuckStore {
       }
     }
     // 本机镜像每次都写：切换当前账号不会改变上面的 json
+    const sessions: Record<string, string> = {};
+    for (const a of accounts) if (a.sessionToken) sessions[a.username] = a.sessionToken;
     const local = {
       addresses: this.data.addresses,
-      accounts: syncToken ? [] : accounts,
+      accounts: syncToken ? [] : accounts.map((a) => ({ username: a.username, token: a.token })),
       active: this.activeUsername,
+      sessions,
     };
     try {
       localStorage.setItem(LOCAL_MIRROR_KEY, JSON.stringify(local));
@@ -189,11 +203,14 @@ export class DuckStore {
     await this.persist();
   }
 
-  /** 登录成功：把这个账号加入列表（已有则更新 Token），并设为当前账号 */
-  upsertAccount(username: string, token: string): Promise<void> {
+  /** 登录成功：把这个账号加入列表（已有则更新），并设为当前账号 */
+  upsertAccount(username: string, token: string, sessionToken = ""): Promise<void> {
     this.activeUsername = username;
     return this.update((d) => {
-      d.config.accounts = [{ username, token }, ...d.config.accounts.filter((a) => a.username !== username)];
+      d.config.accounts = [
+        { username, token, sessionToken },
+        ...d.config.accounts.filter((a) => a.username !== username),
+      ];
     });
   }
 

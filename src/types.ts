@@ -40,7 +40,10 @@ export interface MirrorConfig {
 export interface DuckAccount {
   /** Duck 用户名，即 xxx@duck.com 里的 xxx */
   username: string;
+  /** 长效 access_token（dashboard 的 user.access_token），生成/启停别名用它 */
   token: string;
+  /** /auth/login 的会话 Token（30 分钟 JWT），只用于读取 dashboard 统计；只存本机 */
+  sessionToken?: string;
 }
 
 export interface DuckConfig {

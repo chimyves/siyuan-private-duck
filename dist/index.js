@@ -73,9 +73,9 @@ class DuckClient {
     if (!address) throw new DuckApiError("响应中没有 address 字段", r.status);
     return `${address}@duck.com`;
   }
-  /** 获取 dashboard：用户信息 + 统计 */
+  /** 获取 dashboard：用户信息 + 统计。只认 /auth/login 的会话 Token（30 分钟 JWT），返回长效 access_token */
   async dashboard() {
-    var _a, _b, _c;
+    var _a, _b, _c, _d, _e;
     const r = await forward(`${DDG}/email/dashboard`, { headers: this.authHeaders() });
     if (r.status !== 200) throw mapStatusError(r.status, `获取账户信息失败（HTTP ${r.status}）`);
     const s = ((_a = r.body) == null ? void 0 : _a.stats) || {};
@@ -84,7 +84,14 @@ class DuckClient {
       if (typeof v === "number") counts[k] = v;
     }
     const stats = { username: (_c = (_b = r.body) == null ? void 0 : _b.user) == null ? void 0 : _c.username, counts };
-    return { stats };
+    return { stats, accessToken: (_e = (_d = r.body) == null ? void 0 : _d.user) == null ? void 0 : _e.access_token };
+  }
+  /** 用一次无副作用的查询核实长效 access_token 是否可用（dashboard 只认会话 Token） */
+  async probe() {
+    const r = await forward(`${DDG}/email/addresses?address=duck-manage-probe@duck.com`, { headers: this.authHeaders() });
+    if (r.status === 401) return false;
+    if (r.status === 200 || r.status === 404) return true;
+    throw mapStatusError(r.status, `校验 Token 失败（HTTP ${r.status}）`);
   }
   /** 查询单个别名启用状态 */
   async getStatus(address) {
@@ -199,6 +206,14 @@ class DuckStore {
       if (raw.username && mirror.token && !localTokens.has(raw.username)) localTokens.set(raw.username, mirror.token);
       cfg.accounts = cfg.accounts.map((a) => ({ ...a, token: localTokens.get(a.username) || a.token }));
     }
+    const sessions = mirror.sessions && typeof mirror.sessions === "object" ? mirror.sessions : {};
+    for (const a of cfg.accounts) {
+      if (!a.sessionToken && sessions[a.username]) a.sessionToken = sessions[a.username];
+      if (a.token && a.token.split(".").length === 3) {
+        a.sessionToken = a.token;
+        a.token = "";
+      }
+    }
     this.data.config = cfg;
     this.activeUsername = ((_a = cfg.accounts.find((a) => a.username === mirror.active)) == null ? void 0 : _a.username) ?? ((_b = cfg.accounts[0]) == null ? void 0 : _b.username) ?? "";
     this.data.addresses = pruneTombstones(
@@ -209,10 +224,10 @@ class DuckStore {
   /** 写入 petal 同步文件 + 本机镜像（同步文件内容无变化时跳过写入，避免同步回写循环） */
   async persist() {
     const { accounts, syncToken, ...rest } = this.data.config;
+    const publicAccounts = accounts.map((a) => ({ username: a.username, token: syncToken ? a.token : "" }));
     const publicData = {
       version: this.data.version,
-      // 不同步 Token 时，同步文件里的账号只留用户名
-      config: { ...rest, syncToken, accounts: syncToken ? accounts : accounts.map((a) => ({ ...a, token: "" })) },
+      config: { ...rest, syncToken, accounts: publicAccounts },
       addresses: this.data.addresses
     };
     const json = JSON.stringify(publicData);
@@ -224,10 +239,13 @@ class DuckStore {
         console.error("saveData failed:", e);
       }
     }
+    const sessions = {};
+    for (const a of accounts) if (a.sessionToken) sessions[a.username] = a.sessionToken;
     const local = {
       addresses: this.data.addresses,
-      accounts: syncToken ? [] : accounts,
-      active: this.activeUsername
+      accounts: syncToken ? [] : accounts.map((a) => ({ username: a.username, token: a.token })),
+      active: this.activeUsername,
+      sessions
     };
     try {
       localStorage.setItem(LOCAL_MIRROR_KEY, JSON.stringify(local));
@@ -262,11 +280,14 @@ class DuckStore {
     this.activeUsername = username;
     await this.persist();
   }
-  /** 登录成功：把这个账号加入列表（已有则更新 Token），并设为当前账号 */
-  upsertAccount(username, token) {
+  /** 登录成功：把这个账号加入列表（已有则更新），并设为当前账号 */
+  upsertAccount(username, token, sessionToken = "") {
     this.activeUsername = username;
     return this.update((d) => {
-      d.config.accounts = [{ username, token }, ...d.config.accounts.filter((a) => a.username !== username)];
+      d.config.accounts = [
+        { username, token, sessionToken },
+        ...d.config.accounts.filter((a) => a.username !== username)
+      ];
     });
   }
   /** 移除账号：只动账号列表，别名记录保留，重新登录后恢复显示 */
@@ -1046,6 +1067,10 @@ class PrivateDuckPlugin extends siyuan.Plugin {
   api() {
     return this.clientOf(this.store.activeAccount);
   }
+  /** 会话 Token 的客户端：dashboard 统计只认 /auth/login 的 30 分钟 JWT，过期后统计静默隐藏 */
+  sessionClientOf(account) {
+    return (account == null ? void 0 : account.sessionToken) ? new DuckClient(account.sessionToken) : null;
+  }
   /** 某条别名所属账号的客户端。启停、核验必须用它所属的账号，换一个账号去操作服务端会返回 404 */
   apiFor(rec) {
     return this.clientOf(this.store.accountOf(rec == null ? void 0 : rec.username) || this.store.activeAccount);
@@ -1117,12 +1142,7 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       if (!u || !otp) return siyuan.showMessage(T(t, "needUserOtp", "请填写用户名和验证码"));
       try {
         const token = await DuckClient.login(u, otp);
-        let account = { username: u, token };
-        try {
-          account = await this.resolveAccount(u, token);
-        } catch {
-        }
-        await this.finishLogin(dlg, account);
+        await this.finishLogin(dlg, await this.resolveAccount(u, token));
       } catch (e) {
         siyuan.showMessage(`❌ ${this.errText(e)}`);
       }
@@ -1131,7 +1151,15 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       const token = q(".spd-login-token").value.trim();
       if (!token) return siyuan.showMessage(T(t, "tokenEmpty", "Token 不能为空"));
       try {
-        const account = await this.resolveAccount(user(), token);
+        let account;
+        try {
+          account = await this.resolveAccount(user(), token);
+        } catch (e) {
+          if (!await new DuckClient(token).probe()) throw e;
+          const username = user();
+          if (!username) return siyuan.showMessage(T(t, "needUsername", "请先填写用户名"));
+          account = { username, token, sessionToken: "" };
+        }
         if (!account.username) return siyuan.showMessage(T(t, "needUsername", "请先填写用户名"));
         await this.finishLogin(dlg, account);
       } catch (e) {
@@ -1145,11 +1173,12 @@ class PrivateDuckPlugin extends siyuan.Plugin {
    * dashboard 里的 user.access_token 不是调 API 用的那个，存它会导致之后一律 401 invalid_token。
    */
   async resolveAccount(username, token) {
-    const { stats } = await new DuckClient(token).dashboard();
-    return { username: stats.username || username, token };
+    const { stats, accessToken } = await new DuckClient(token).dashboard();
+    if (!accessToken) throw new DuckApiError("没能从 DuckDuckGo 取到长效 Token，请重试", 0);
+    return { username: stats.username || username, token: accessToken, sessionToken: token };
   }
   async finishLogin(dlg, account) {
-    await this.store.upsertAccount(account.username, account.token);
+    await this.store.upsertAccount(account.username, account.token, account.sessionToken);
     siyuan.showMessage(`✅ ${T(this.i18n, "loginOk", "登录成功")}`);
     dlg.destroy();
     this.refreshAll();
@@ -1439,7 +1468,7 @@ class PrivateDuckPlugin extends siyuan.Plugin {
   }
   /** 刷新所有已挂载界面的账号统计；当前账号没有 Token 时显示未登录 */
   async refreshHeader() {
-    var _a, _b;
+    var _a;
     const targets = [...this.uiRoots];
     if (!targets.length) return;
     const setHeader = (statsText) => {
@@ -1457,14 +1486,24 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       }
     };
     const account = this.store.activeAccount;
-    const client = this.api();
-    if (!client || !account) {
+    if (!account) {
       setHeader(T(this.i18n, "notLoggedIn", "未登录"));
       return;
     }
+    const client = this.sessionClientOf(account);
+    if (!client) {
+      setHeader("");
+      return;
+    }
     try {
-      const { stats } = await client.dashboard();
+      const { stats, accessToken } = await client.dashboard();
       if (((_a = this.store.activeAccount) == null ? void 0 : _a.username) !== account.username) return;
+      if (accessToken && accessToken !== account.token) {
+        await this.store.update((d) => {
+          const a = d.config.accounts.find((x) => x.username === account.username);
+          if (a) a.token = accessToken;
+        });
+      }
       const labels = {
         emails_forwarded: T(this.i18n, "statForwarded", "已转发"),
         emails_blocked: T(this.i18n, "statBlocked", "已拦截"),
@@ -1473,7 +1512,8 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       const parts = Object.entries(labels).filter(([k]) => typeof stats.counts[k] === "number").map(([k, label]) => `${label} ${stats.counts[k]}`);
       setHeader(parts.join(" · "));
     } catch (e) {
-      if (((_b = this.store.activeAccount) == null ? void 0 : _b.username) === account.username) setHeader(`⚠️ ${this.errText(e)}`);
+      console.warn("stats refresh failed:", e);
+      setHeader("");
     }
   }
   /* ───────────── 操作 ───────────── */

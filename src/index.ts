@@ -295,6 +295,11 @@ export default class PrivateDuckPlugin extends Plugin {
     return this.clientOf(this.store.activeAccount);
   }
 
+  /** 会话 Token 的客户端：dashboard 统计只认 /auth/login 的 30 分钟 JWT，过期后统计静默隐藏 */
+  private sessionClientOf(account: { sessionToken?: string } | undefined): DuckClient | null {
+    return account?.sessionToken ? new DuckClient(account.sessionToken) : null;
+  }
+
   /** 某条别名所属账号的客户端。启停、核验必须用它所属的账号，换一个账号去操作服务端会返回 404 */
   private apiFor(rec: DuckAddress | undefined): DuckClient | null {
     return this.clientOf(this.store.accountOf(rec?.username) || this.store.activeAccount);
@@ -377,14 +382,9 @@ export default class PrivateDuckPlugin extends Plugin {
       const otp = q(".spd-login-otp").value.trim().split(/\s+/).join(" ");
       if (!u || !otp) return showMessage(T(t, "needUserOtp", "请填写用户名和验证码"));
       try {
+        // 登录接口签发的是 30 分钟会话 Token；dashboard 用来换长效 access_token 和规范用户名
         const token = await DuckClient.login(u, otp);
-        let account = { username: u, token };
-        try {
-          account = await this.resolveAccount(u, token);
-        } catch {
-          /* dashboard 失败不影响登录：Token 刚由登录接口签发 */
-        }
-        await this.finishLogin(dlg, account);
+        await this.finishLogin(dlg, await this.resolveAccount(u, token));
       } catch (e) {
         showMessage(`❌ ${this.errText(e)}`);
       }
@@ -394,8 +394,18 @@ export default class PrivateDuckPlugin extends Plugin {
       const token = q(".spd-login-token").value.trim();
       if (!token) return showMessage(T(t, "tokenEmpty", "Token 不能为空"));
       try {
-        // 粘贴的 Token 必须先向服务端核实，顺便拿到它属于哪个账号
-        const account = await this.resolveAccount(user(), token);
+        // 先按会话 Token 处理（能读 dashboard 就顺带拿到长效 Token 和用户名）；
+        // 不是会话 Token 时可能是长效 access_token，用一次无副作用的查询核实，用户名需要自己填
+        let account: { username: string; token: string; sessionToken: string };
+        try {
+          account = await this.resolveAccount(user(), token);
+        } catch (e) {
+          // 不是会话 Token：先核实它是不是长效 access_token，再要求填用户名
+          if (!(await new DuckClient(token).probe())) throw e;
+          const username = user();
+          if (!username) return showMessage(T(t, "needUsername", "请先填写用户名"));
+          account = { username, token, sessionToken: "" };
+        }
         if (!account.username) return showMessage(T(t, "needUsername", "请先填写用户名"));
         await this.finishLogin(dlg, account);
       } catch (e) {
@@ -409,13 +419,15 @@ export default class PrivateDuckPlugin extends Plugin {
    * 返回的仍是传入的 Token——/auth/login 签发的就是长效 access_token（Qwacky 等客户端直接用它）；
    * dashboard 里的 user.access_token 不是调 API 用的那个，存它会导致之后一律 401 invalid_token。
    */
-  private async resolveAccount(username: string, token: string): Promise<{ username: string; token: string }> {
-    const { stats } = await new DuckClient(token).dashboard();
-    return { username: stats.username || username, token };
+  private async resolveAccount(username: string, token: string): Promise<{ username: string; token: string; sessionToken: string }> {
+    // 会话 Token（/auth/login 的 30 分钟 JWT）只用来读 dashboard；长效 access_token 靠它换回来
+    const { stats, accessToken } = await new DuckClient(token).dashboard();
+    if (!accessToken) throw new DuckApiError("没能从 DuckDuckGo 取到长效 Token，请重试", 0);
+    return { username: stats.username || username, token: accessToken, sessionToken: token };
   }
 
-  private async finishLogin(dlg: Dialog, account: { username: string; token: string }): Promise<void> {
-    await this.store.upsertAccount(account.username, account.token);
+  private async finishLogin(dlg: Dialog, account: { username: string; token: string; sessionToken: string }): Promise<void> {
+    await this.store.upsertAccount(account.username, account.token, account.sessionToken);
     showMessage(`✅ ${T(this.i18n, "loginOk", "登录成功")}`);
     dlg.destroy();
     this.refreshAll();
@@ -771,15 +783,27 @@ export default class PrivateDuckPlugin extends Plugin {
       }
     };
     const account = this.store.activeAccount;
-    const client = this.api();
-    if (!client || !account) {
+    if (!account) {
       setHeader(T(this.i18n, "notLoggedIn", "未登录"));
       return;
     }
+    const client = this.sessionClientOf(account);
+    if (!client) {
+      // 没有会话 Token（例如只粘贴了长效 Token）：统计不显示，也不报错
+      setHeader("");
+      return;
+    }
     try {
-      const { stats } = await client.dashboard();
+      const { stats, accessToken } = await client.dashboard();
       // 等待期间用户可能已经切走了账号，这时不能再按旧账号的结果刷新头部
       if (this.store.activeAccount?.username !== account.username) return;
+      // dashboard 顺带回传长效 access_token：用它更新生成/启停用的 Token
+      if (accessToken && accessToken !== account.token) {
+        await this.store.update((d) => {
+          const a = d.config.accounts.find((x) => x.username === account.username);
+          if (a) a.token = accessToken;
+        });
+      }
       // 统计字段名没有公开文档：按固定顺序只显示认识的字段，未识别的键不展示
       // addresses_generated 不显示：它可能把主地址也算进去，容易被误读成别名数量
       const labels: Record<string, string> = {
@@ -792,7 +816,9 @@ export default class PrivateDuckPlugin extends Plugin {
         .map(([k, label]) => `${label} ${stats.counts[k]}`);
       setHeader(parts.join(" · "));
     } catch (e) {
-      if (this.store.activeAccount?.username === account.username) setHeader(`⚠️ ${this.errText(e)}`);
+      // 会话 Token 30 分钟后就过期：统计藏起来，不显示“token 已失效”去打扰用户
+      console.warn("stats refresh failed:", e);
+      setHeader("");
     }
   }
 
