@@ -773,16 +773,16 @@ export default class PrivateDuckPlugin extends Plugin {
       const { stats } = await client.dashboard();
       // 等待期间用户可能已经切走了账号，这时不能再按旧账号的结果刷新头部
       if (this.store.activeAccount?.username !== account.username) return;
-      // 统计字段名没有公开文档：只显示认识的字段，未识别的键不按英文原名展示
+      // 统计字段名没有公开文档：按固定顺序只显示认识的字段，未识别的键不展示
       const labels: Record<string, string> = {
         addresses_generated: T(this.i18n, "statGenerated", "已生成"),
         emails_forwarded: T(this.i18n, "statForwarded", "已转发"),
         emails_blocked: T(this.i18n, "statBlocked", "已拦截"),
         tracker_requests_blocked: T(this.i18n, "statTrackers", "追踪拦截"),
       };
-      const parts = Object.entries(stats.counts)
-        .filter(([k]) => k in labels)
-        .map(([k, v]) => `${labels[k]} ${v}`);
+      const parts = Object.entries(labels)
+        .filter(([k]) => typeof stats.counts[k] === "number")
+        .map(([k, label]) => `${label} ${stats.counts[k]}`);
       setHeader(parts.join(" · ") || T(this.i18n, "noStats", "无统计数据"));
     } catch (e) {
       if (this.store.activeAccount?.username === account.username) setHeader(`⚠️ ${this.errText(e)}`);

@@ -1465,7 +1465,7 @@ class PrivateDuckPlugin extends siyuan.Plugin {
         emails_blocked: T(this.i18n, "statBlocked", "已拦截"),
         tracker_requests_blocked: T(this.i18n, "statTrackers", "追踪拦截")
       };
-      const parts = Object.entries(stats.counts).filter(([k]) => k in labels).map(([k, v]) => `${labels[k]} ${v}`);
+      const parts = Object.entries(labels).filter(([k]) => typeof stats.counts[k] === "number").map(([k, label]) => `${label} ${stats.counts[k]}`);
       setHeader(parts.join(" · ") || T(this.i18n, "noStats", "无统计数据"));
     } catch (e) {
       if (((_b = this.store.activeAccount) == null ? void 0 : _b.username) === account.username) setHeader(`⚠️ ${this.errText(e)}`);

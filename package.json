@@ -1,6 +1,6 @@
 {
   "name": "siyuan-private-duck",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "DuckDuckGo Private Duck Address manager for SiYuan",
   "type": "module",
   "scripts": {
