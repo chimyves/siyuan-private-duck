@@ -758,9 +758,16 @@ export default class PrivateDuckPlugin extends Plugin {
     const setHeader = (statsText: string) => {
       for (const root of targets) {
         const statsEl = root.querySelector(".spd-stats") as HTMLElement | null;
-        if (statsEl) statsEl.textContent = statsText;
+        if (statsEl) {
+          statsEl.textContent = statsText;
+          statsEl.hidden = !statsText;
+        }
         // 侧栏不显示统计行（给列表省高度），悬停账号时能看到
-        root.querySelector(".spd-account")?.setAttribute("title", statsText);
+        const accountEl = root.querySelector(".spd-account");
+        if (accountEl) {
+          if (statsText) accountEl.setAttribute("title", statsText);
+          else accountEl.removeAttribute("title");
+        }
       }
     };
     const account = this.store.activeAccount;
@@ -774,8 +781,8 @@ export default class PrivateDuckPlugin extends Plugin {
       // 等待期间用户可能已经切走了账号，这时不能再按旧账号的结果刷新头部
       if (this.store.activeAccount?.username !== account.username) return;
       // 统计字段名没有公开文档：按固定顺序只显示认识的字段，未识别的键不展示
+      // addresses_generated 不显示：它可能把主地址也算进去，容易被误读成别名数量
       const labels: Record<string, string> = {
-        addresses_generated: T(this.i18n, "statGenerated", "已生成"),
         emails_forwarded: T(this.i18n, "statForwarded", "已转发"),
         emails_blocked: T(this.i18n, "statBlocked", "已拦截"),
         tracker_requests_blocked: T(this.i18n, "statTrackers", "追踪拦截"),
@@ -783,7 +790,7 @@ export default class PrivateDuckPlugin extends Plugin {
       const parts = Object.entries(labels)
         .filter(([k]) => typeof stats.counts[k] === "number")
         .map(([k, label]) => `${label} ${stats.counts[k]}`);
-      setHeader(parts.join(" · ") || T(this.i18n, "noStats", "无统计数据"));
+      setHeader(parts.join(" · "));
     } catch (e) {
       if (this.store.activeAccount?.username === account.username) setHeader(`⚠️ ${this.errText(e)}`);
     }

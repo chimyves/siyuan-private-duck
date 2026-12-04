@@ -3,7 +3,6 @@
   "cmdGenerate": "生成新 Duck 别名并复制",
   "dockTitle": "Duck 地址管理",
   "openSetting": "插件设置",
-
   "setAccounts": "账号",
   "setAccountsHint": "可以登录多个账号。生成别名和列表都用「当前」账号，面板头部可以快速切换。",
   "noAccounts": "还没有登录账号，点下面的「添加账号 / 重新登录」开始。",
@@ -23,7 +22,6 @@
   "setSyncTokenHint": "随思源同步（S3/WebDAV）一并同步；关闭后 Token 只保存在本机，换设备需重新登录。",
   "setMirror": "自动镜像到思源数据库",
   "setMirrorHint": "别名变更后自动写入思源数据库（文档「🦆 Duck 地址管理」），可在该数据库里手动添加关联列。",
-
   "loginTitle": "DuckDuckGo Email Protection 登录",
   "loginStep1": "① 输入 Duck 用户名（xxx@duck.com 里的 xxx），点「发送验证码」",
   "sendOtp": "发送验证码",
@@ -45,7 +43,6 @@
   "needLoginHint": "验证码会发到该 Duck 地址的转发邮箱；已有 Token 可在登录窗口下半部分粘贴。",
   "loginHelp": "没收到邮件？看看垃圾邮件文件夹。还没有 Duck 地址？先用浏览器打开 duckduckgo.com/email 申请。",
   "loginExisting": "已登录：${accounts}。再登录其中某个账号会更新它的 Token。",
-
   "managerTitle": "🦆 Duck 地址管理",
   "refreshStats": "刷新账户",
   "generate": "生成新别名",
@@ -78,11 +75,9 @@
   "footer": "共 ${total} 条",
   "footerMore": "显示前 ${n} 条，共 ${total} 条",
   "footerStorage": "数据随思源同步多端同步",
-  "statGenerated": "已生成",
   "statForwarded": "已转发",
   "statBlocked": "已拦截",
   "statTrackers": "追踪拦截",
-  "noStats": "无统计数据",
   "batchStart": "开始核验",
   "batchCount": "条…",
   "batchDone": "核验完成",

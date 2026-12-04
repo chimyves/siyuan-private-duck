@@ -1443,11 +1443,17 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     const targets = [...this.uiRoots];
     if (!targets.length) return;
     const setHeader = (statsText) => {
-      var _a2;
       for (const root of targets) {
         const statsEl = root.querySelector(".spd-stats");
-        if (statsEl) statsEl.textContent = statsText;
-        (_a2 = root.querySelector(".spd-account")) == null ? void 0 : _a2.setAttribute("title", statsText);
+        if (statsEl) {
+          statsEl.textContent = statsText;
+          statsEl.hidden = !statsText;
+        }
+        const accountEl = root.querySelector(".spd-account");
+        if (accountEl) {
+          if (statsText) accountEl.setAttribute("title", statsText);
+          else accountEl.removeAttribute("title");
+        }
       }
     };
     const account = this.store.activeAccount;
@@ -1460,13 +1466,12 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       const { stats } = await client.dashboard();
       if (((_a = this.store.activeAccount) == null ? void 0 : _a.username) !== account.username) return;
       const labels = {
-        addresses_generated: T(this.i18n, "statGenerated", "已生成"),
         emails_forwarded: T(this.i18n, "statForwarded", "已转发"),
         emails_blocked: T(this.i18n, "statBlocked", "已拦截"),
         tracker_requests_blocked: T(this.i18n, "statTrackers", "追踪拦截")
       };
       const parts = Object.entries(labels).filter(([k]) => typeof stats.counts[k] === "number").map(([k, label]) => `${label} ${stats.counts[k]}`);
-      setHeader(parts.join(" · ") || T(this.i18n, "noStats", "无统计数据"));
+      setHeader(parts.join(" · "));
     } catch (e) {
       if (((_b = this.store.activeAccount) == null ? void 0 : _b.username) === account.username) setHeader(`⚠️ ${this.errText(e)}`);
     }
