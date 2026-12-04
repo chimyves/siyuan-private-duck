@@ -18,7 +18,8 @@ export function genNodeID(): string {
   return `${ts}-${rand}`;
 }
 
-const COL_DEFS: Array<{ name: string; type: string; field: "notes" | "tags" | "status" | "created" | "source" }> = [
+const COL_DEFS: Array<{ name: string; type: string; field: "account" | "notes" | "tags" | "status" | "created" | "source" }> = [
+  { name: "账号", type: "text", field: "account" },
   { name: "备注", type: "text", field: "notes" },
   { name: "标签", type: "mSelect", field: "tags" },
   { name: "状态", type: "select", field: "status" },
@@ -283,6 +284,7 @@ export class AvMirror {
 
   private async writeCells(m: MirrorConfig, itemID: string, a: DuckAddress): Promise<void> {
     // 别名值已由 addAttributeViewBlocks 的 content 写入主键，这里只写其余列
+    await this.setCell(m, itemID, "account", { type: "text", text: { content: a.username || "" } });
     await this.setCell(m, itemID, "notes", { type: "text", text: { content: a.notes || "" } });
     await this.setCell(m, itemID, "tags", {
       type: "mSelect",
@@ -307,9 +309,12 @@ export class AvMirror {
   }
 
   private async updateIfNeeded(m: MirrorConfig, row: any, a: DuckAddress): Promise<void> {
-    const notesV = this.cellValue(row, m.keys?.notes);
-    if (this.textOf(notesV) !== (a.notes || "")) {
-      await this.setCell(m, row.id, "notes", { type: "text", text: { content: a.notes || "" } });
+    // 三个文本列：账号、备注、来源
+    const texts = { account: a.username || "", notes: a.notes || "", source: a.source || "generate" };
+    for (const field of ["account", "notes", "source"] as const) {
+      if (this.textOf(this.cellValue(row, m.keys?.[field])) !== texts[field]) {
+        await this.setCell(m, row.id, field, { type: "text", text: { content: texts[field] } });
+      }
     }
     const tagsV = this.cellValue(row, m.keys?.tags);
     const existingTags = (tagsV?.mSelect || []).map((o: any) => o.content).sort();

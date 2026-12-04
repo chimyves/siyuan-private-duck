@@ -25,6 +25,7 @@ export interface MirrorConfig {
   docPath?: string;
   keys?: {
     address?: string;
+    account?: string;
     notes?: string;
     tags?: string;
     status?: string;
@@ -33,9 +34,16 @@ export interface MirrorConfig {
   };
 }
 
-export interface DuckConfig {
+/** 一个已登录的 DuckDuckGo Email Protection 账号 */
+export interface DuckAccount {
+  /** Duck 用户名，即 xxx@duck.com 里的 xxx */
   username: string;
   token: string;
+}
+
+export interface DuckConfig {
+  /** 已登录的账号。当前用哪个账号是本机的界面状态，不写在这里（见 DuckStore.activeUsername） */
+  accounts: DuckAccount[];
   /** token 是否随 petal 数据同步到其他设备 */
   syncToken: boolean;
   mirror: MirrorConfig;

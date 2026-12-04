@@ -12,21 +12,25 @@
   gap: 8px;
 }
 
+/* 账号区占满头部左侧，切换下拉不能把右侧按钮挤出去 */
 .spd-account {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
-.spd-username {
-  font-weight: 600;
-  font-size: 15px;
-  overflow-wrap: anywhere;
+.spd-account-name {
+  display: flex;
+  min-width: 0;
 }
 
-.spd-username:empty {
-  display: none;
+.spd-account-select {
+  min-width: 0;
+  max-width: 100%;
+  font-weight: 600;
+  text-overflow: ellipsis;
 }
 
 .spd-stats {
@@ -73,12 +77,47 @@
 
 .spd-setting {
   padding: 4px 8px;
+  flex: 0 0 auto;
 }
 
 .spd-setting svg {
   width: 14px;
   height: 14px;
   fill: currentColor;
+}
+
+/* 设置窗口里的账号列表 */
+.spd-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0;
+}
+
+.spd-accounts--empty {
+  font-size: 13px;
+  opacity: 0.7;
+}
+
+.spd-account-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.spd-account-row-name {
+  overflow-wrap: anywhere;
+}
+
+.spd-account-badge {
+  font-size: 12px;
+  opacity: 0.6;
+}
+
+.spd-account-row .b3-button {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  font-size: 12px;
 }
 
 .spd-btnrow {
@@ -226,9 +265,22 @@
   text-align: center;
 }
 
-.spd-settings .b3-label,
-.spd-login .b3-label {
-  margin-top: 6px;
+/* 对话框里的小标题。不用思源的 .b3-label：那是给设置行用的，自带 16px/24px 内边距和下边框，
+   放进登录/导入窗口会让标题比下面的输入框缩进一截 */
+.spd-dialog-label {
+  margin: 12px 0 6px;
+  font-weight: 600;
+}
+
+.spd-dialog-label:first-child {
+  margin-top: 0;
+}
+
+/* 思源给对话框内容设了 word-break: break-all，会把英文单词从中间断开（duckduckgo.com/e|mail） */
+.spd-login,
+.spd-import {
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 
 .spd-otp-row {
@@ -283,6 +335,7 @@
 /* 侧栏里的控件压到 24px 高（下拉框在思源基础样式里写死了 28px，需显式覆盖）；
    生成按钮是主操作，保持默认高度 */
 .spd-dock-host .spd-setting,
+.spd-dock-host .spd-account-select,
 .spd-dock-host .spd-primary > :not(.spd-generate),
 .spd-dock-host .spd-search,
 .spd-dock-host .spd-filter,
@@ -298,10 +351,6 @@
   min-height: 0;
   max-height: none;
   gap: 4px;
-}
-
-.spd-dock-host .spd-username {
-  font-size: 13px;
 }
 
 /* 登录入口：有富余时垂直居中，高度不够时贴顶、不会被裁掉 */

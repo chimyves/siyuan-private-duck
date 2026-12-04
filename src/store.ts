@@ -1,5 +1,5 @@
 import { Plugin } from "siyuan";
-import { DuckAddress, DuckConfig, DuckData } from "./types";
+import { DuckAccount, DuckAddress, DuckConfig, DuckData } from "./types";
 
 const DATA_FILE = "data.json";
 const LOCAL_MIRROR_KEY = "spd-local-mirror";
@@ -9,11 +9,28 @@ const now = () => Date.now();
 const modAt = (r: DuckAddress) => r.lastModified || r.timestamp;
 
 export const defaultConfig = (): DuckConfig => ({
-  username: "",
-  token: "",
+  accounts: [],
   syncToken: true,
   mirror: { enabled: true },
 });
+
+/**
+ * 0.2.0 及之前是单账号：配置里只有 username / token 两个字段。这里统一成 accounts 列表（按用户名去重）。
+ * 入参是同步来的原始配置；旧字段由调用方从合并后的配置里删掉，避免再被写回同步文件。
+ */
+function normalizeAccounts(raw: any): DuckAccount[] {
+  const list = Array.isArray(raw?.accounts)
+    ? raw.accounts
+    : raw?.token
+      ? [{ username: raw.username, token: raw.token }]
+      : [];
+  const byName = new Map<string, DuckAccount>();
+  for (const a of list) {
+    if (!a || typeof a.username !== "string") continue;
+    byName.set(a.username, { username: a.username, token: a.token || byName.get(a.username)?.token || "" });
+  }
+  return [...byName.values()];
+}
 
 const dedup = (arr: string[]) => [...new Set(arr.filter(Boolean))];
 
@@ -54,6 +71,11 @@ export function pruneTombstones(records: DuckAddress[]): DuckAddress[] {
 export class DuckStore {
   private plugin: Plugin;
   data: DuckData;
+  /**
+   * 当前账号的用户名。只存本机（localStorage 镜像），不随同步走——它是“现在看着哪个账号”的界面状态，
+   * 每台设备可以停在不同账号上。
+   */
+  activeUsername = "";
 
   constructor(plugin: Plugin) {
     this.plugin = plugin;
@@ -75,37 +97,50 @@ export class DuckStore {
       mirror = {};
     }
 
-    const cfg: DuckConfig = { ...defaultConfig(), ...(synced.config || {}) };
-    // syncToken=false 时 token 只存在本地
-    if (!cfg.syncToken && mirror.token !== undefined) cfg.token = mirror.token || cfg.token;
+    const raw: any = synced.config || {};
+    const cfg: DuckConfig = { ...defaultConfig(), ...raw };
+    // 只看同步来的字段：默认值里的 accounts 是空数组，不能据此认为数据已经是多账号格式
+    cfg.accounts = normalizeAccounts(raw);
+    delete (cfg as any).username;
+    delete (cfg as any).token;
+    // syncToken=false 时同步文件里的 token 是空的，真正的 token 只在本机镜像里
+    if (!cfg.syncToken) {
+      const localTokens = new Map(((mirror.accounts as DuckAccount[]) || []).map((a) => [a.username, a.token]));
+      cfg.accounts = cfg.accounts.map((a) => ({ ...a, token: localTokens.get(a.username) || a.token }));
+    }
     this.data.config = cfg;
+    // 镜像里记的当前账号还在就用它，否则用第一个
+    this.activeUsername =
+      cfg.accounts.find((a) => a.username === mirror.active)?.username ?? cfg.accounts[0]?.username ?? "";
     this.data.addresses = pruneTombstones(
       mergeRecords(mirror.addresses || [], synced.addresses || [])
     );
     await this.persist();
   }
 
-  /** 写入 petal 同步文件 + 本地镜像（内容无变化时跳过，避免同步回写循环） */
+  /** 写入 petal 同步文件 + 本机镜像（同步文件内容无变化时跳过写入，避免同步回写循环） */
   async persist(): Promise<void> {
-    const { token, syncToken, ...rest } = this.data.config;
+    const { accounts, syncToken, ...rest } = this.data.config;
     const publicData: DuckData = {
       version: this.data.version,
-      config: { ...rest, syncToken, token: syncToken ? token : "" },
+      // 不同步 Token 时，同步文件里的账号只留用户名
+      config: { ...rest, syncToken, accounts: syncToken ? accounts : accounts.map((a) => ({ ...a, token: "" })) },
       addresses: this.data.addresses,
     };
     const json = JSON.stringify(publicData);
-    if (json === this.lastPersistedJson) {
-      return;
+    if (json !== this.lastPersistedJson) {
+      this.lastPersistedJson = json;
+      try {
+        await this.plugin.saveData(DATA_FILE, publicData);
+      } catch (e) {
+        console.error("saveData failed:", e);
+      }
     }
-    this.lastPersistedJson = json;
-    try {
-      await this.plugin.saveData(DATA_FILE, publicData);
-    } catch (e) {
-      console.error("saveData failed:", e);
-    }
+    // 本机镜像每次都写：切换当前账号不会改变上面的 json
     const local = {
       addresses: this.data.addresses,
-      token: syncToken ? "" : token,
+      accounts: syncToken ? [] : accounts,
+      active: this.activeUsername,
     };
     try {
       localStorage.setItem(LOCAL_MIRROR_KEY, JSON.stringify(local));
@@ -124,6 +159,48 @@ export class DuckStore {
     return this.data.addresses;
   }
 
+  get accounts(): DuckAccount[] {
+    return this.data.config.accounts;
+  }
+
+  /** 当前账号；只有一个账号时就是它 */
+  get activeAccount(): DuckAccount | undefined {
+    const list = this.data.config.accounts;
+    return list.find((a) => a.username === this.activeUsername) ?? (list.length === 1 ? list[0] : undefined);
+  }
+
+  /** 某条别名所属的账号 */
+  accountOf(username?: string): DuckAccount | undefined {
+    return this.data.config.accounts.find((a) => a.username === username);
+  }
+
+  /** 某个账号下的别名。没有归属的记录（旧数据、外部脚本写入）在所有账号下都可见 */
+  addressesOf(username: string): DuckAddress[] {
+    return this.data.addresses.filter((r) => !r.username || r.username === username);
+  }
+
+  /** 切换当前账号（只影响本机） */
+  async setActive(username: string): Promise<void> {
+    this.activeUsername = username;
+    await this.persist();
+  }
+
+  /** 登录成功：把这个账号加入列表（已有则更新 Token），并设为当前账号 */
+  upsertAccount(username: string, token: string): Promise<void> {
+    this.activeUsername = username;
+    return this.update((d) => {
+      d.config.accounts = [{ username, token }, ...d.config.accounts.filter((a) => a.username !== username)];
+    });
+  }
+
+  /** 移除账号：只动账号列表，别名记录保留，重新登录后恢复显示 */
+  removeAccount(username: string): Promise<void> {
+    return this.update((d) => {
+      d.config.accounts = d.config.accounts.filter((a) => a.username !== username);
+      if (this.activeUsername === username) this.activeUsername = d.config.accounts[0]?.username ?? "";
+    });
+  }
+
   /** 应用一次修改并持久化（含防抖镜像同步由调用方负责） */
   async update(mutator: (data: DuckData) => void): Promise<void> {
     mutator(this.data);
@@ -138,7 +215,7 @@ export class DuckStore {
       lastModified: now(),
       notes,
       tags,
-      username: this.config.username,
+      username: this.activeAccount?.username || "",
       source,
     };
     this.update((d) => {
@@ -188,13 +265,14 @@ export class DuckStore {
   }
 
   exportJson(): string {
-    const { username, mirror } = this.data.config;
+    const { accounts, mirror } = this.data.config;
     return JSON.stringify(
       {
         app: "siyuan-private-duck",
         version: 1,
         exportedAt: new Date().toISOString(),
-        config: { username, mirror },
+        // 只导出用户名，不带 Token
+        config: { accounts: accounts.map((a) => a.username), mirror },
         addresses: this.data.addresses,
       },
       null,

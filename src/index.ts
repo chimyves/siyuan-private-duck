@@ -33,6 +33,9 @@ const TAB_TYPE = "spd-manager";
 /** 管理界面的三种宿主：侧栏 Dock 面板用紧凑布局，标签页和弹窗用完整布局 */
 type UiMode = "dock" | "tab" | "dialog";
 
+/** 账号切换下拉里「添加账号」一项的值。真实用户名不会是它（Duck 用户名只能是字母数字） */
+const ADD_ACCOUNT_OPTION = "__add__";
+
 export default class PrivateDuckPlugin extends Plugin {
   store: DuckStore;
   mirror: AvMirror;
@@ -43,9 +46,7 @@ export default class PrivateDuckPlugin extends Plugin {
   private uiRoots: Set<HTMLElement> = new Set();
   /** 当前环境能否把完整界面开成标签页（移动端不支持，addTab 返回 undefined） */
   private canOpenTab = false;
-  // Setting.open() 每次打开都会重新创建控件，所以这些引用在 createActionElement 里刷新
-  private setUserInput!: HTMLInputElement;
-  private setTokenInput!: HTMLInputElement;
+  // Setting.open() 每次打开都会重新创建控件，所以开关的引用在 createActionElement 里刷新
   private setSyncTokenInput!: HTMLInputElement;
   private setMirrorInput!: HTMLInputElement;
   private searchKeyword = "";
@@ -88,9 +89,8 @@ export default class PrivateDuckPlugin extends Plugin {
     this.canOpenTab = Boolean(this.addTab({ type: TAB_TYPE, ...this.uiModel("tab") }));
     await this.store.load();
     // 面板可能先于数据加载完成挂载，这里统一刷新一次
-    this.renderList();
-    this.refreshHeader();
-    if (this.store.config.mirror.enabled && this.store.config.token) {
+    this.refreshAll();
+    if (this.store.config.mirror.enabled && this.store.activeAccount?.token) {
       this.mirror.schedule();
     }
   }
@@ -144,9 +144,8 @@ export default class PrivateDuckPlugin extends Plugin {
   /** petal 数据被其他设备同步/其他窗口修改时触发 */
   async onDataChanged(): Promise<void> {
     await this.store.load();
-    this.renderList();
-    this.refreshHeader();
-    if (this.store.config.mirror.enabled && this.store.config.token) {
+    this.refreshAll();
+    if (this.store.config.mirror.enabled && this.store.activeAccount?.token) {
       this.mirror.schedule();
     }
   }
@@ -162,43 +161,13 @@ export default class PrivateDuckPlugin extends Plugin {
     });
 
     this.setting.addItem({
-      title: T(t, "setUsername", "Duck 用户名（不含 @duck.com）"),
+      title: T(t, "setAccounts", "账号"),
+      description: T(t, "setAccountsHint", "可以登录多个账号。生成别名和列表都用「当前」账号，面板头部可以快速切换。"),
       direction: "row",
       createActionElement: () => {
-        const input = document.createElement("input");
-        input.className = "b3-text-field";
-        input.placeholder = "yourname";
-        input.value = this.store.config.username || "";
-        this.setUserInput = input;
-        return input;
-      },
-    });
-
-    this.setting.addItem({
-      title: T(t, "setToken", "Access Token"),
-      description: T(t, "setTokenHint", "验证码登录后自动填入；也可以从 Qwacky 设置里复制，或在浏览器登录 duckduckgo.com/email 后抓取请求头里的 Authorization: Bearer 值。留空保存即退出登录。"),
-      direction: "row",
-      createActionElement: () => {
-        const verify = document.createElement("button");
-        verify.className = "b3-button b3-button--outline";
-        verify.textContent = T(t, "verifyToken", "验证 Token");
-        verify.addEventListener("click", () => this.verifyTokenInput(verify));
-
-        const token = document.createElement("input");
-        token.className = "b3-text-field fn__flex-1";
-        token.type = "password";
-        token.placeholder = "Bearer token";
-        token.value = this.store.config.token || "";
-        this.setTokenInput = token;
-
-        const row = document.createElement("div");
-        row.className = "fn__flex";
-        row.style.gap = "8px";
-        row.append(token, verify);
-        // 外层容器承接框架加的 fn__block，避免它覆盖内层的 fn__flex
-        const wrap = document.createElement("div");
-        wrap.append(row);
-        return wrap;
+        const box = document.createElement("div");
+        this.renderAccountList(box);
+        return box;
       },
     });
 
@@ -209,7 +178,7 @@ export default class PrivateDuckPlugin extends Plugin {
       createActionElement: () => {
         const btn = document.createElement("button");
         btn.className = "b3-button b3-button--outline";
-        btn.textContent = T(t, "openLogin", "打开登录窗口");
+        btn.textContent = T(t, "openLogin", "添加账号 / 重新登录");
         btn.addEventListener("click", () => this.openLogin());
         const wrap = document.createElement("div");
         wrap.append(btn);
@@ -250,44 +219,84 @@ export default class PrivateDuckPlugin extends Plugin {
   /** Setting「保存」按钮的回调；返回后框架自动关闭对话框，出错则保持打开 */
   private async saveSettings(): Promise<void> {
     await this.store.update((d) => {
-      d.config.username = this.setUserInput.value.trim();
-      d.config.token = this.setTokenInput.value.trim();
       d.config.syncToken = this.setSyncTokenInput.checked;
       d.config.mirror.enabled = this.setMirrorInput.checked;
     });
     showMessage(T(this.i18n, "saved", "已保存"));
-    this.renderList();
-    this.refreshHeader();
-    if (this.store.config.mirror.enabled && this.store.config.token) {
+    if (this.store.config.mirror.enabled && this.store.activeAccount?.token) {
       this.mirror.schedule();
     }
   }
 
-  /** 校验设置窗口里填写的 Token，并把账号用户名回填；不落盘，落盘走「保存」 */
-  private async verifyTokenInput(button: HTMLButtonElement): Promise<void> {
-    const token = this.setTokenInput.value.trim();
-    if (!token) {
-      showMessage(T(this.i18n, "tokenEmpty", "Token 不能为空"));
+  /** 设置窗口里的账号列表：每个账号一行，「当前」那个不用切，其余可以设为当前；都能移除 */
+  private renderAccountList(box: HTMLElement): void {
+    const t = this.i18n;
+    const accounts = this.store.accounts;
+    box.innerHTML = "";
+    if (!accounts.length) {
+      box.className = "spd-accounts spd-accounts--empty";
+      box.textContent = T(t, "noAccounts", "还没有登录账号，点下面的「添加账号 / 重新登录」开始。");
       return;
     }
-    button.disabled = true;
-    try {
-      const { stats } = await new DuckClient(token).dashboard();
-      if (stats.username) this.setUserInput.value = stats.username;
-      showMessage(`✅ ${T(this.i18n, "tokenValid", "Token 有效")}（${stats.username || "ok"}）`);
-    } catch (e) {
-      showMessage(`❌ ${this.errText(e)}`);
-    } finally {
-      button.disabled = false;
+    box.className = "spd-accounts";
+    for (const a of accounts) {
+      const current = a.username === this.store.activeUsername;
+      const row = document.createElement("div");
+      row.className = "spd-account-row";
+      row.innerHTML = `<span class="fn__flex-1 spd-account-row-name">${esc(a.username)}@duck.com${
+        current ? ` <span class="spd-account-badge">${esc(T(t, "accountCurrent", "当前"))}</span>` : ""
+      }${a.token ? "" : ` <span class="spd-account-badge">${esc(T(t, "notLoggedIn", "未登录"))}</span>`}</span>`;
+      if (!current) {
+        const use = document.createElement("button");
+        use.className = "b3-button b3-button--outline";
+        use.textContent = T(t, "accountUse", "设为当前");
+        use.addEventListener("click", () => this.switchAccount(a.username, () => this.renderAccountList(box)));
+        row.append(use);
+      }
+      const remove = document.createElement("button");
+      remove.className = "b3-button b3-button--outline";
+      remove.textContent = T(t, "accountRemove", "移除");
+      remove.addEventListener("click", () => this.removeAccount(a.username, () => this.renderAccountList(box)));
+      row.append(remove);
+      box.append(row);
     }
+  }
+
+  /** 切换当前账号：头部和列表跟着换，之后的生成也走这个账号 */
+  private async switchAccount(username: string, done?: () => void): Promise<void> {
+    await this.store.setActive(username);
+    this.refreshAll();
+    done?.();
+  }
+
+  private removeAccount(username: string, done?: () => void): void {
+    const t = this.i18n;
+    confirm(
+      "🦆 Duck",
+      `${esc(T(t, "confirmRemoveAccount", "移除账号"))} <b>${esc(username)}@duck.com</b>？<br>${esc(T(t, "removeAccountHint", "只忘记这个账号的登录状态；别名记录会保留，重新登录后恢复显示。"))}`,
+      async () => {
+        await this.store.removeAccount(username);
+        showMessage(`${T(t, "accountRemoved", "已移除账号")} ${username}`);
+        this.refreshAll();
+        done?.();
+      },
+    );
   }
 
   /* ───────────── 登录 ───────────── */
 
+  private clientOf(account: { token: string } | undefined): DuckClient | null {
+    return account?.token ? new DuckClient(account.token) : null;
+  }
+
+  /** 当前账号的客户端；当前账号没有 Token（未登录）时返回 null */
   private api(): DuckClient | null {
-    const token = this.store.config.token;
-    if (!token) return null;
-    return new DuckClient(token);
+    return this.clientOf(this.store.activeAccount);
+  }
+
+  /** 某条别名所属账号的客户端。启停、核验必须用它所属的账号，换一个账号去操作服务端会返回 404 */
+  private apiFor(rec: DuckAddress | undefined): DuckClient | null {
+    return this.clientOf(this.store.accountOf(rec?.username) || this.store.activeAccount);
   }
 
   private requireApi(): DuckClient | null {
@@ -304,29 +313,40 @@ export default class PrivateDuckPlugin extends Plugin {
     return e?.message || String(e);
   }
 
+  /** 登录窗口：验证码登录或粘贴 Token。已有账号时打开它就是添加/更新账号，登录成功后设为当前账号 */
   openLogin(): void {
     const t = this.i18n;
+    // 当前账号还没有 Token（换了设备、Token 没同步过来）时预填它的用户名；已登录状态下是添加新账号，留空
+    const active = this.store.activeAccount;
+    const prefill = active && !active.token ? active.username : "";
+    const loggedIn = this.store.accounts.filter((a) => a.token).map((a) => `${a.username}@duck.com`);
     // 重复点击（面板按钮、生成命令、设置里的入口）不叠开多个登录窗口
     this.loginDialog?.destroy();
     const dlg = new Dialog({
       title: T(t, "loginTitle", "DuckDuckGo Email Protection 登录"),
-      content: `<div class="spd-login">
-        <div class="b3-label">${esc(T(t, "loginStep1", "① 输入 Duck 用户名（xxx@duck.com 里的 xxx），点「发送验证码」"))}</div>
+      // 思源的 .b3-dialog__body 不带内边距，内容要自己包一层 .b3-dialog__content
+      content: `<div class="b3-dialog__content spd-login">
+        <div class="spd-dialog-label">${esc(T(t, "loginStep1", "① 输入 Duck 用户名（xxx@duck.com 里的 xxx），点「发送验证码」"))}</div>
         <div class="fn__flex spd-otp-row">
-          <input class="b3-text-field spd-login-user" style="flex:1" placeholder="${esc(T(t, "userPlaceholder", "yourname 或 yourname@duck.com"))}" value="${esc(this.store.config.username || "")}">
+          <input class="b3-text-field spd-login-user" style="flex:1" placeholder="${esc(T(t, "userPlaceholder", "yourname 或 yourname@duck.com"))}" value="${esc(prefill)}">
           <button class="b3-button b3-button--outline spd-send-otp">${esc(T(t, "sendOtp", "发送验证码"))}</button>
         </div>
-        <div class="b3-label">${esc(T(t, "loginStep2", "② 把邮件里的验证码填进来（4 个英文单词，空格隔开，原样填写）"))}</div>
+        <div class="spd-dialog-label">${esc(T(t, "loginStep2", "② 把邮件里的验证码填进来（4 个英文单词，空格隔开，原样填写）"))}</div>
         <div class="fn__flex spd-otp-row">
           <input class="b3-text-field spd-login-otp" style="flex:1" placeholder="${esc(T(t, "otpPlaceholder", "例如 morality landless proved paprika"))}">
           <button class="b3-button spd-do-login">${esc(T(t, "doLogin", "登录"))}</button>
         </div>
-        <div class="b3-label b3-typography">${esc(T(t, "loginOrToken", "或者直接粘贴 Token："))}</div>
+        <div class="spd-dialog-label">${esc(T(t, "loginOrToken", "或者直接粘贴 Token："))}</div>
         <div class="fn__flex spd-otp-row">
           <input class="b3-text-field spd-login-token" type="password" style="flex:1" placeholder="access_token">
           <button class="b3-button b3-button--outline spd-save-token">${esc(T(t, "save", "保存"))}</button>
         </div>
         <div class="spd-login-help">${esc(T(t, "loginHelp", "没收到邮件？看看垃圾邮件文件夹。还没有 Duck 地址？先用浏览器打开 duckduckgo.com/email 申请。"))}</div>
+        ${
+          loggedIn.length
+            ? `<div class="spd-login-help">${esc(T(t, "loginExisting", "已登录：${accounts}。再登录其中某个账号会更新它的 Token。").replace("${accounts}", loggedIn.join("、")))}</div>`
+            : ""
+        }
       </div>`,
       width: "520px",
       destroyCallback: () => {
@@ -357,16 +377,13 @@ export default class PrivateDuckPlugin extends Plugin {
       if (!u || !otp) return showMessage(T(t, "needUserOtp", "请填写用户名和验证码"));
       try {
         const token = await DuckClient.login(u, otp);
-        let username = u;
-        let savedToken = token;
+        let account = { username: u, token };
         try {
-          const { stats, accessToken } = await new DuckClient(token).dashboard();
-          if (stats.username) username = stats.username;
-          if (accessToken) savedToken = accessToken;
+          account = await this.resolveAccount(u, token);
         } catch {
-          /* dashboard 失败不影响登录 */
+          /* dashboard 失败不影响登录：Token 刚由登录接口签发 */
         }
-        await this.finishLogin(dlg, username, savedToken);
+        await this.finishLogin(dlg, account);
       } catch (e) {
         showMessage(`❌ ${this.errText(e)}`);
       }
@@ -375,28 +392,29 @@ export default class PrivateDuckPlugin extends Plugin {
     el.querySelector(".spd-save-token").addEventListener("click", async () => {
       const token = q(".spd-login-token").value.trim();
       if (!token) return showMessage(T(t, "tokenEmpty", "Token 不能为空"));
-      await this.finishLogin(dlg, this.store.config.username || user(), token);
+      try {
+        // 粘贴的 Token 必须先向服务端核实，顺便拿到它属于哪个账号
+        const account = await this.resolveAccount(user(), token);
+        if (!account.username) return showMessage(T(t, "needUsername", "请先填写用户名"));
+        await this.finishLogin(dlg, account);
+      } catch (e) {
+        showMessage(`❌ ${this.errText(e)}`);
+      }
     });
   }
 
-  private async finishLogin(dlg: Dialog, username: string, token: string): Promise<void> {
-    await this.store.update((d) => {
-      d.config.username = username;
-      d.config.token = token;
-    });
+  /** 用 Token 取一次 dashboard：得到规范的用户名和 access_token。Token 无效时这里会抛错 */
+  private async resolveAccount(username: string, token: string): Promise<{ username: string; token: string }> {
+    const { stats, accessToken } = await new DuckClient(token).dashboard();
+    return { username: stats.username || username, token: accessToken || token };
+  }
+
+  private async finishLogin(dlg: Dialog, account: { username: string; token: string }): Promise<void> {
+    await this.store.upsertAccount(account.username, account.token);
     showMessage(`✅ ${T(this.i18n, "loginOk", "登录成功")}`);
     dlg.destroy();
-    this.syncSettingInputs();
-    this.renderList();
-    this.refreshHeader();
+    this.refreshAll();
     this.mirror.schedule();
-  }
-
-  /** 设置窗口如果正开着（从设置里点的登录），把当前配置回填进去 */
-  private syncSettingInputs(): void {
-    if (!this.setUserInput) return;
-    this.setUserInput.value = this.store.config.username || "";
-    this.setTokenInput.value = this.store.config.token || "";
   }
 
   /* ───────────── 管理界面（Dock 面板 / 标签页 / 弹出对话框共用同一套渲染） ───────────── */
@@ -406,8 +424,14 @@ export default class PrivateDuckPlugin extends Plugin {
     root.classList.add(`spd-${mode}-host`);
     this.bindManagerEvents(root);
     this.uiRoots.add(root);
-    this.refreshHeader();
+    this.refreshAll();
+  }
+
+  /** 账号有增减、切换，或数据刚加载完：头部下拉、列表、统计一起刷新 */
+  private refreshAll(): void {
+    this.renderAccountPicker();
     this.renderList();
+    this.refreshHeader();
   }
 
   /** 打开完整管理界面：支持标签页的环境在编辑区开成标签页（已开着就切过去），否则弹出对话框 */
@@ -429,7 +453,7 @@ export default class PrivateDuckPlugin extends Plugin {
     }
     this.managerDialog = new Dialog({
       title: T(this.i18n, "managerTitle", "🦆 Duck 地址管理"),
-      content: `<div class="spd-dialog-root"></div>`,
+      content: `<div class="b3-dialog__content spd-dialog-root"></div>`,
       width: "820px",
       destroyCallback: () => {
         this.managerDialog = null;
@@ -466,7 +490,7 @@ export default class PrivateDuckPlugin extends Plugin {
     return `<div class="spd-wrap">
       <div class="spd-header">
         <div class="spd-account">
-          <span class="spd-username"></span>
+          <div class="spd-account-name"></div>
           <span class="spd-stats b3-typography"></span>
         </div>
         ${headerRight}
@@ -502,6 +526,10 @@ export default class PrivateDuckPlugin extends Plugin {
     });
     q(".spd-setting").addEventListener("click", () => this.openSetting());
     q(".spd-generate").addEventListener("click", () => this.generateAndCopy());
+    // 账号下拉每次都整块重绘，所以事件挂在容器上
+    root.addEventListener("change", (e: any) => {
+      if (e.target?.classList?.contains("spd-account-select")) this.onAccountSelect(e.target);
+    });
     // 以下按钮只在完整布局里存在
     q(".spd-expand")?.addEventListener("click", () => this.openManager());
     q(".spd-refresh-stats")?.addEventListener("click", () => this.refreshHeader());
@@ -571,13 +599,42 @@ export default class PrivateDuckPlugin extends Plugin {
     }
   }
 
+  /** 头部的账号切换下拉：列出已登录账号，最后一项是「添加账号」；一个账号都没有时留空 */
+  private renderAccountPicker(): void {
+    const accounts = this.store.accounts;
+    const active = this.store.activeAccount?.username;
+    for (const root of this.uiRoots) {
+      const box = root.querySelector(".spd-account-name");
+      if (!box) continue;
+      box.innerHTML = accounts.length
+        ? `<select class="b3-select spd-account-select" title="${esc(T(this.i18n, "switchAccountTip", "切换当前账号；生成新别名会用当前账号"))}">
+          ${accounts.map(
+            (a) => `<option value="${esc(a.username)}"${a.username === active ? " selected" : ""}>${esc(a.username)}@duck.com</option>`
+          ).join("")}
+          <option value="${ADD_ACCOUNT_OPTION}">＋ ${esc(T(this.i18n, "accountAdd", "添加账号…"))}</option>
+        </select>`
+        : "";
+    }
+  }
+
+  private onAccountSelect(select: HTMLSelectElement): void {
+    if (select.value === ADD_ACCOUNT_OPTION) {
+      // 选了「添加账号」：下拉先弹回当前账号，再开登录窗口
+      this.renderAccountPicker();
+      this.openLogin();
+      return;
+    }
+    void this.switchAccount(select.value);
+  }
+
   private renderListInto(root: HTMLElement): void {
     const listEl = root.querySelector(".spd-list") as HTMLElement | null;
     const footerEl = root.querySelector(".spd-footer") as HTMLElement | null;
     if (!listEl || !footerEl) return;
 
     // 未登录时侧栏只留头部和登录入口：生成、搜索此时都用不上，留着只会把登录按钮挤出可视区
-    const needLogin = !this.store.config.token;
+    const account = this.store.activeAccount;
+    const needLogin = !account?.token;
     root.classList.toggle("spd-need-login", needLogin);
     if (needLogin) {
       listEl.innerHTML = this.needLoginHtml();
@@ -585,7 +642,8 @@ export default class PrivateDuckPlugin extends Plugin {
       return;
     }
 
-    let records: DuckAddress[] = this.store.addresses;
+    // 只看当前账号的别名
+    let records: DuckAddress[] = this.store.addressesOf(account.username);
     if (this.filterMode === "trash") {
       records = records.filter((r) => r.deleted);
     } else {
@@ -686,32 +744,33 @@ export default class PrivateDuckPlugin extends Plugin {
     </div>`;
   }
 
-  /** 刷新所有已挂载界面的账号与统计；未配置 Token 时显示未登录 */
+  /** 刷新所有已挂载界面的账号统计；当前账号没有 Token 时显示未登录 */
   private async refreshHeader(): Promise<void> {
     const targets = [...this.uiRoots];
     if (!targets.length) return;
-    const setHeader = (userText: string, statsText: string) => {
+    const setHeader = (statsText: string) => {
       for (const root of targets) {
-        const userEl = root.querySelector(".spd-username") as HTMLElement | null;
         const statsEl = root.querySelector(".spd-stats") as HTMLElement | null;
-        if (userEl) userEl.textContent = userText;
         if (statsEl) statsEl.textContent = statsText;
         // 侧栏不显示统计行（给列表省高度），悬停账号时能看到
         root.querySelector(".spd-account")?.setAttribute("title", statsText);
       }
     };
+    const account = this.store.activeAccount;
     const client = this.api();
-    if (!client) {
-      setHeader("", T(this.i18n, "notLoggedIn", "未登录"));
+    if (!client || !account) {
+      setHeader(T(this.i18n, "notLoggedIn", "未登录"));
       return;
     }
     try {
       const { stats, accessToken } = await client.dashboard();
-      if (accessToken && accessToken !== this.store.config.token) {
-        await this.store.update((d) => (d.config.token = accessToken));
-      }
-      if (stats.username && stats.username !== this.store.config.username) {
-        await this.store.update((d) => (d.config.username = stats.username!));
+      // 等待期间用户可能已经切走了账号，这时不能再按旧账号的结果刷新头部
+      if (this.store.activeAccount?.username !== account.username) return;
+      if (accessToken && accessToken !== account.token) {
+        await this.store.update((d) => {
+          const a = d.config.accounts.find((x) => x.username === account.username);
+          if (a) a.token = accessToken;
+        });
       }
       // 统计字段名没有公开文档：认识的键用本地化标签，其余数值项按键名原样展示
       const labels: Record<string, string> = {
@@ -720,10 +779,9 @@ export default class PrivateDuckPlugin extends Plugin {
         tracker_requests_blocked: T(this.i18n, "statTrackers", "追踪拦截"),
       };
       const parts = Object.entries(stats.counts).map(([k, v]) => `${labels[k] || k} ${v}`);
-      const statsText = parts.join(" · ") || T(this.i18n, "noStats", "无统计数据");
-      setHeader(`${stats.username || this.store.config.username || "-"}@duck.com`, statsText);
+      setHeader(parts.join(" · ") || T(this.i18n, "noStats", "无统计数据"));
     } catch (e) {
-      setHeader(`${this.store.config.username || "-"}@duck.com`, `⚠️ ${this.errText(e)}`);
+      if (this.store.activeAccount?.username === account.username) setHeader(`⚠️ ${this.errText(e)}`);
     }
   }
 
@@ -749,9 +807,9 @@ export default class PrivateDuckPlugin extends Plugin {
   }
 
   private async toggleAddress(value: string): Promise<void> {
-    const client = this.api();
-    if (!client) return;
     const rec = this.store.find(value);
+    const client = this.apiFor(rec);
+    if (!client) return;
     const want = !(rec?.active ?? true);
     try {
       const result = await client.setStatus(value, want);
@@ -765,7 +823,7 @@ export default class PrivateDuckPlugin extends Plugin {
   }
 
   private async verifyOne(value: string): Promise<void> {
-    const client = this.api();
+    const client = this.apiFor(this.store.find(value));
     if (!client) return;
     try {
       const active = await client.getStatus(value);
@@ -778,15 +836,16 @@ export default class PrivateDuckPlugin extends Plugin {
   }
 
   private async batchVerifyStatus(): Promise<void> {
-    const client = this.api();
-    if (!client) return;
-    const targets = this.store.addresses.filter((r) => !r.deleted);
+    const targets = this.store.addressesOf(this.store.activeAccount?.username || "").filter((r) => !r.deleted);
     if (!targets.length) return;
     showMessage(`${T(this.i18n, "batchStart", "开始核验")} ${targets.length} ${T(this.i18n, "batchCount", "条…")}`);
     let ok = 0;
     let fail = 0;
     for (const r of targets) {
+      // 每条别名用它所属账号的 Token
+      const client = this.apiFor(r);
       try {
+        if (!client) throw new Error("no account");
         const active = await client.getStatus(r.value);
         this.store.patchAddress(r.value, { active });
         ok++;
@@ -803,8 +862,8 @@ export default class PrivateDuckPlugin extends Plugin {
     const t = this.i18n;
     const dlg = new Dialog({
       title: T(t, "importTitle", "导入别名列表"),
-      content: `<div class="spd-import">
-        <div class="b3-label b3-typography">${esc(T(t, "importHint", "每行一个别名（支持 @duck.com 全称或仅前缀），也可粘贴 Qwacky 导出的 JSON："))}</div>
+      content: `<div class="b3-dialog__content spd-import">
+        <div class="spd-dialog-label">${esc(T(t, "importHint", "每行一个别名（支持 @duck.com 全称或仅前缀），也可粘贴 Qwacky 导出的 JSON："))}</div>
         <textarea class="b3-text-field spd-import-text" rows="10" style="width:100%"></textarea>
         <div class="spd-btnrow"><button class="b3-button spd-import-ok">${esc(T(t, "importBtn", "导入"))}</button></div>
       </div>`,
