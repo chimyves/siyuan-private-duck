@@ -19,6 +19,8 @@ export interface DuckAddress {
 
 export interface MirrorConfig {
   enabled: boolean;
+  /** 镜像专用笔记本（和用户的其他笔记本平级） */
+  notebook?: string;
   avID?: string;
   docID?: string;
   blockID?: string;

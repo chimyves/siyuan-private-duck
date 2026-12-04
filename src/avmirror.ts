@@ -30,12 +30,10 @@ const COL_DEFS: Array<{ name: string; type: string; field: "account" | "notes" |
 const STATUS_ACTIVE = "启用";
 const STATUS_INACTIVE = "停用";
 
-/** 镜像文档统一放在这个父文档（文档树里表现为文件夹）下，避免直接散落在笔记本根目录 */
-const MIRROR_FOLDER = "🦆 Duck";
+/** 镜像放在插件自己的笔记本里，和用户的其他笔记本（工作、知识…）平级 */
+const MIRROR_NOTEBOOK = "🦆 Duck";
 const MIRROR_DOC_TITLE = "🦆 Duck 地址管理";
-const MIRROR_DOC_PATH = `/${MIRROR_FOLDER}/${MIRROR_DOC_TITLE}`;
-/** 0.3.2 及以前把镜像文档直接建在笔记本根目录 */
-const LEGACY_DOC_PATH = `/${MIRROR_DOC_TITLE}`;
+const MIRROR_DOC_PATH = `/${MIRROR_DOC_TITLE}`;
 
 export class AvMirror {
   private plugin: any;
@@ -80,9 +78,24 @@ export class AvMirror {
   async ensure(): Promise<any | null> {
     const m = this.mirror;
     try {
-      if (m.avID) {
-        // 0.3.2 及以前镜像文档建在笔记本根目录，升级后挪进 🦆 Duck 文件夹
-        if (m.docPath === LEGACY_DOC_PATH) await this.migrateIntoFolder();
+      if (m.avID && m.docID) {
+        const notebook = await this.ensureNotebook();
+        if (!notebook) throw new Error("没有可用的镜像笔记本");
+        const box = await this.notebookOfDoc(m.docID);
+        if (!box) throw new Error("镜像文档不存在");
+        if (box !== notebook) {
+          // 旧布局（或用户把文档挪走了）：放回镜像笔记本的根目录
+          await post("/api/filetree/moveDocsByID", { fromIDs: [m.docID], toID: notebook });
+          m.docPath = MIRROR_DOC_PATH;
+          await this.plugin.store.persist();
+          showMessage("数据库镜像已移到「🦆 Duck」笔记本");
+        } else if (m.docPath !== MIRROR_DOC_PATH) {
+          // 位置没变但记录的是旧路径（0.3.x 的文件夹布局）：纠正记录
+          m.docPath = MIRROR_DOC_PATH;
+          await this.plugin.store.persist();
+        }
+        // 早期用 data-node-type 插入的是 html 块，编辑器不会渲染成数据库；纠正成原生 av 块
+        await this.ensureCarrier();
         const rendered = await this.renderAv(m.avID, m.blockID);
         if (rendered) {
           await this.ensureKeys(rendered);
@@ -90,7 +103,7 @@ export class AvMirror {
         }
       }
     } catch (e) {
-      console.warn("mirror render failed, recreating:", e);
+      console.warn("mirror ensure failed, recreating:", e);
     }
     const created = await this.create();
     if (!created) return null;
@@ -114,19 +127,18 @@ export class AvMirror {
   }
 
   private async create(): Promise<boolean> {
-    // 1. 选一个可用笔记本
-    const nb = await post("/api/notebook/lsNotebooks", {});
-    const notebook = (nb?.notebooks || []).find((n: any) => !n.closed) || (nb?.notebooks || [])[0];
+    // 1. 镜像专用笔记本（和用户的其他笔记本平级）
+    const notebook = await this.ensureNotebook();
     if (!notebook) {
-      showMessage("没有可用笔记本，无法创建数据库镜像");
+      showMessage("没有可用的镜像笔记本，无法创建数据库");
       return false;
     }
-    // 2. 创建承载文档：放在 🦆 Duck 父文档下（父文档不存在时内核会一并创建）
+    // 2. 承载文档（已存在则按路径复用，保证部分失败后可恢复）
     const docPath = MIRROR_DOC_PATH;
     let docID: string = "";
     try {
-      docID = await post("/api/filetree/createDocWithMd", {
-        notebook: notebook.id,
+      docID = await post<string>("/api/filetree/createDocWithMd", {
+        notebook,
         path: docPath,
         markdown: "由 Private Duck 地址管家自动维护，请勿删除文档中的数据库块。\n\n",
       });
@@ -135,7 +147,7 @@ export class AvMirror {
     }
     if (!docID) {
       try {
-        docID = await post("/api/filetree/getDocIdByHPath", { notebook: notebook.id, path: docPath });
+        docID = await post<string>("/api/filetree/getDocIdByHPath", { notebook, path: docPath });
       } catch {
         docID = "";
       }
@@ -156,13 +168,12 @@ export class AvMirror {
       showMessage("创建数据库失败");
       return false;
     }
-    // 4. 在文档中嵌入数据库块
-    const blockID = genNodeID();
-    await post("/api/block/insertBlock", {
-      dataType: "dom",
-      parentID: docID,
-      data: `<div data-node-id="${blockID}" data-node-type="NodeAttributeView" data-av-id="${avID}"></div>`,
-    });
+    // 4. 在文档中嵌入原生数据库块（data-type，不是 data-node-type，后者会变成 html 块）
+    const blockID = await this.insertCarrier(docID, avID);
+    if (!blockID) {
+      showMessage("在镜像文档里插入数据库块失败");
+      return false;
+    }
     // 5. 初始化列
     const keys: MirrorConfig["keys"] = {};
     for (const def of COL_DEFS) {
@@ -180,42 +191,15 @@ export class AvMirror {
     const cfg = this.plugin.store.config;
     // 原地更新：sync() 在 ensure() 之前就取了这个对象的引用，替换成新对象会让它读到旧的 keys
     cfg.mirror.enabled = true;
+    cfg.mirror.notebook = notebook;
     cfg.mirror.avID = avID;
     cfg.mirror.docID = docID;
     cfg.mirror.blockID = blockID;
     cfg.mirror.docPath = docPath;
     cfg.mirror.keys = keys;
     await this.plugin.store.persist();
-    showMessage("已创建思源数据库镜像（🦆 Duck 文件夹下的「🦆 Duck 地址管理」）");
+    showMessage("已创建思源数据库镜像（🦆 Duck 笔记本）");
     return true;
-  }
-
-  /** 0.3.2 及以前把镜像文档建在笔记本根目录：把它挪进 🦆 Duck 文件夹 */
-  private async migrateIntoFolder(): Promise<void> {
-    const m = this.mirror;
-    if (!m.docID) return;
-    try {
-      // 用户可能已经手动挪过：只处理仍在旧位置的文档，别覆盖他的整理
-      const hpath = await post<string>("/api/filetree/getHPathByID", { id: m.docID });
-      if (hpath !== LEGACY_DOC_PATH) {
-        if (hpath) {
-          m.docPath = hpath;
-          await this.plugin.store.persist();
-        }
-        return;
-      }
-      const notebook = await this.notebookOfDoc(m.docID);
-      if (!notebook) return;
-      const folderID = await this.ensureFolderDoc(notebook);
-      if (!folderID) return;
-      // 按 ID 移动要用 moveDocsByID（moveDocs 的参数是 fromPaths/toNotebook/toPath）
-      await post("/api/filetree/moveDocsByID", { fromIDs: [m.docID], toID: folderID });
-      m.docPath = MIRROR_DOC_PATH;
-      await this.plugin.store.persist();
-      showMessage("数据库镜像已移到「🦆 Duck」文件夹下");
-    } catch (e) {
-      console.warn("mirror folder migration failed, keeping the old location:", e);
-    }
   }
 
   /** 文档所在笔记本 */
@@ -230,22 +214,117 @@ export class AvMirror {
     }
   }
 
-  /** 镜像文档的父文档（文档树里表现为文件夹）；已存在就复用，避免建出重名目录 */
-  private async ensureFolderDoc(notebook: string): Promise<string> {
+  /** 镜像专用笔记本：和用户的其他笔记本平级；已存在就复用，否则新建 */
+  private async ensureNotebook(): Promise<string> {
+    const m = this.mirror;
+    let list: any[] = [];
     try {
-      const existing = await post<string>("/api/filetree/getDocIdByHPath", {
-        notebook,
-        path: `/${MIRROR_FOLDER}`,
-      });
-      if (existing) return existing;
+      const nb = await post<any>("/api/notebook/lsNotebooks", {});
+      list = nb?.notebooks || [];
     } catch {
-      /* 没有就新建 */
+      /* 读不到就往下走，尝试新建 */
     }
-    return post<string>("/api/filetree/createDocWithMd", {
-      notebook,
-      path: `/${MIRROR_FOLDER}`,
-      markdown: "",
+    const stored = m.notebook ? list.find((n: any) => n.id === m.notebook) : undefined;
+    if (stored) {
+      if (stored.closed) {
+        try {
+          await post("/api/notebook/openNotebook", { notebook: stored.id });
+        } catch {
+          /* 打不开也先用它 */
+        }
+      }
+      return stored.id;
+    }
+    const byName = list.find((n: any) => n.name === MIRROR_NOTEBOOK);
+    if (byName) {
+      m.notebook = byName.id;
+      await this.plugin.store.persist();
+      if (byName.closed) {
+        try {
+          await post("/api/notebook/openNotebook", { notebook: byName.id });
+        } catch {
+          /* 打不开也先用它 */
+        }
+      }
+      return byName.id;
+    }
+    try {
+      const created = await post<any>("/api/notebook/createNotebook", { name: MIRROR_NOTEBOOK });
+      const id = created?.notebook?.id || "";
+      if (id) {
+        m.notebook = id;
+        await this.plugin.store.persist();
+      }
+      return id;
+    } catch (e) {
+      console.warn("create mirror notebook failed:", e);
+      return "";
+    }
+  }
+
+  /** 在文档里插入原生数据库块（data-type="NodeAttributeView" 才会生成 av 块），返回块 ID */
+  private async insertCarrier(docID: string, avID: string): Promise<string> {
+    const res = await post<any[]>("/api/block/insertBlock", {
+      dataType: "dom",
+      parentID: docID,
+      data: `<div data-type="NodeAttributeView" data-av-id="${avID}"></div>`,
     });
+    const id = res?.[0]?.doOperations?.[0]?.id || "";
+    return id || (await this.avBlockOf(docID));
+  }
+
+  /** 早期版本插入的 html 块不会被编辑器渲染成数据库：换成原生 av 块 */
+  private async ensureCarrier(): Promise<void> {
+    const m = this.mirror;
+    if (!m.docID || !m.avID) return;
+    const type = m.blockID ? await this.carrierType(m.blockID) : "";
+    if (type === "av") return;
+    const existing = await this.avBlockOf(m.docID);
+    if (existing) {
+      if (m.blockID && m.blockID !== existing && type) {
+        try {
+          await post("/api/block/deleteBlock", { id: m.blockID });
+        } catch {
+          /* 已经不在了 */
+        }
+      }
+      m.blockID = existing;
+      await this.plugin.store.persist();
+      return;
+    }
+    if (m.blockID && type) {
+      try {
+        await post("/api/block/deleteBlock", { id: m.blockID });
+      } catch {
+        /* 已经不在了 */
+      }
+    }
+    const blockID = await this.insertCarrier(m.docID, m.avID);
+    if (!blockID) throw new Error("无法在镜像文档里插入数据库块");
+    m.blockID = blockID;
+    await this.plugin.store.persist();
+  }
+
+  private async carrierType(blockID: string): Promise<string> {
+    try {
+      const rows = await post<any[]>("/api/query/sql", {
+        stmt: `SELECT type FROM blocks WHERE id = '${blockID.replace(/'/g, "''")}'`,
+      });
+      return rows?.[0]?.type || "";
+    } catch {
+      return "";
+    }
+  }
+
+  private async avBlockOf(docID: string): Promise<string> {
+    try {
+      const rows = await post<any[]>("/api/query/sql", {
+        stmt: `SELECT id FROM blocks WHERE root_id = '${docID.replace(/'/g, "''")}' AND type = 'av' ORDER BY created DESC LIMIT 1`,
+      });
+      return rows?.[0]?.id || "";
+    } catch {
+      return "";
+    }
   }
 
   /** 确保列存在（换设备/数据恢复后 keyID 可能丢失，按列名补齐；同时记录主键列 ID） */

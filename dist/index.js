@@ -374,10 +374,9 @@ const COL_DEFS = [
 ];
 const STATUS_ACTIVE = "启用";
 const STATUS_INACTIVE = "停用";
-const MIRROR_FOLDER = "🦆 Duck";
+const MIRROR_NOTEBOOK = "🦆 Duck";
 const MIRROR_DOC_TITLE = "🦆 Duck 地址管理";
-const MIRROR_DOC_PATH = `/${MIRROR_FOLDER}/${MIRROR_DOC_TITLE}`;
-const LEGACY_DOC_PATH = `/${MIRROR_DOC_TITLE}`;
+const MIRROR_DOC_PATH = `/${MIRROR_DOC_TITLE}`;
 class AvMirror {
   constructor(plugin) {
     this.syncing = false;
@@ -418,8 +417,21 @@ class AvMirror {
   async ensure() {
     const m = this.mirror;
     try {
-      if (m.avID) {
-        if (m.docPath === LEGACY_DOC_PATH) await this.migrateIntoFolder();
+      if (m.avID && m.docID) {
+        const notebook = await this.ensureNotebook();
+        if (!notebook) throw new Error("没有可用的镜像笔记本");
+        const box = await this.notebookOfDoc(m.docID);
+        if (!box) throw new Error("镜像文档不存在");
+        if (box !== notebook) {
+          await post("/api/filetree/moveDocsByID", { fromIDs: [m.docID], toID: notebook });
+          m.docPath = MIRROR_DOC_PATH;
+          await this.plugin.store.persist();
+          siyuan.showMessage("数据库镜像已移到「🦆 Duck」笔记本");
+        } else if (m.docPath !== MIRROR_DOC_PATH) {
+          m.docPath = MIRROR_DOC_PATH;
+          await this.plugin.store.persist();
+        }
+        await this.ensureCarrier();
         const rendered2 = await this.renderAv(m.avID, m.blockID);
         if (rendered2) {
           await this.ensureKeys(rendered2);
@@ -427,7 +439,7 @@ class AvMirror {
         }
       }
     } catch (e) {
-      console.warn("mirror render failed, recreating:", e);
+      console.warn("mirror ensure failed, recreating:", e);
     }
     const created = await this.create();
     if (!created) return null;
@@ -449,17 +461,16 @@ class AvMirror {
     }
   }
   async create() {
-    const nb = await post("/api/notebook/lsNotebooks", {});
-    const notebook = ((nb == null ? void 0 : nb.notebooks) || []).find((n) => !n.closed) || ((nb == null ? void 0 : nb.notebooks) || [])[0];
+    const notebook = await this.ensureNotebook();
     if (!notebook) {
-      siyuan.showMessage("没有可用笔记本，无法创建数据库镜像");
+      siyuan.showMessage("没有可用的镜像笔记本，无法创建数据库");
       return false;
     }
     const docPath = MIRROR_DOC_PATH;
     let docID = "";
     try {
       docID = await post("/api/filetree/createDocWithMd", {
-        notebook: notebook.id,
+        notebook,
         path: docPath,
         markdown: "由 Private Duck 地址管家自动维护，请勿删除文档中的数据库块。\n\n"
       });
@@ -468,7 +479,7 @@ class AvMirror {
     }
     if (!docID) {
       try {
-        docID = await post("/api/filetree/getDocIdByHPath", { notebook: notebook.id, path: docPath });
+        docID = await post("/api/filetree/getDocIdByHPath", { notebook, path: docPath });
       } catch {
         docID = "";
       }
@@ -488,12 +499,11 @@ class AvMirror {
       siyuan.showMessage("创建数据库失败");
       return false;
     }
-    const blockID = genNodeID();
-    await post("/api/block/insertBlock", {
-      dataType: "dom",
-      parentID: docID,
-      data: `<div data-node-id="${blockID}" data-node-type="NodeAttributeView" data-av-id="${avID}"></div>`
-    });
+    const blockID = await this.insertCarrier(docID, avID);
+    if (!blockID) {
+      siyuan.showMessage("在镜像文档里插入数据库块失败");
+      return false;
+    }
     const keys = {};
     for (const def of COL_DEFS) {
       const keyID = genNodeID();
@@ -509,39 +519,15 @@ class AvMirror {
     }
     const cfg = this.plugin.store.config;
     cfg.mirror.enabled = true;
+    cfg.mirror.notebook = notebook;
     cfg.mirror.avID = avID;
     cfg.mirror.docID = docID;
     cfg.mirror.blockID = blockID;
     cfg.mirror.docPath = docPath;
     cfg.mirror.keys = keys;
     await this.plugin.store.persist();
-    siyuan.showMessage("已创建思源数据库镜像（🦆 Duck 文件夹下的「🦆 Duck 地址管理」）");
+    siyuan.showMessage("已创建思源数据库镜像（🦆 Duck 笔记本）");
     return true;
-  }
-  /** 0.3.2 及以前把镜像文档建在笔记本根目录：把它挪进 🦆 Duck 文件夹 */
-  async migrateIntoFolder() {
-    const m = this.mirror;
-    if (!m.docID) return;
-    try {
-      const hpath = await post("/api/filetree/getHPathByID", { id: m.docID });
-      if (hpath !== LEGACY_DOC_PATH) {
-        if (hpath) {
-          m.docPath = hpath;
-          await this.plugin.store.persist();
-        }
-        return;
-      }
-      const notebook = await this.notebookOfDoc(m.docID);
-      if (!notebook) return;
-      const folderID = await this.ensureFolderDoc(notebook);
-      if (!folderID) return;
-      await post("/api/filetree/moveDocsByID", { fromIDs: [m.docID], toID: folderID });
-      m.docPath = MIRROR_DOC_PATH;
-      await this.plugin.store.persist();
-      siyuan.showMessage("数据库镜像已移到「🦆 Duck」文件夹下");
-    } catch (e) {
-      console.warn("mirror folder migration failed, keeping the old location:", e);
-    }
   }
   /** 文档所在笔记本 */
   async notebookOfDoc(docID) {
@@ -555,21 +541,112 @@ class AvMirror {
       return "";
     }
   }
-  /** 镜像文档的父文档（文档树里表现为文件夹）；已存在就复用，避免建出重名目录 */
-  async ensureFolderDoc(notebook) {
+  /** 镜像专用笔记本：和用户的其他笔记本平级；已存在就复用，否则新建 */
+  async ensureNotebook() {
+    var _a;
+    const m = this.mirror;
+    let list = [];
     try {
-      const existing = await post("/api/filetree/getDocIdByHPath", {
-        notebook,
-        path: `/${MIRROR_FOLDER}`
-      });
-      if (existing) return existing;
+      const nb = await post("/api/notebook/lsNotebooks", {});
+      list = (nb == null ? void 0 : nb.notebooks) || [];
     } catch {
     }
-    return post("/api/filetree/createDocWithMd", {
-      notebook,
-      path: `/${MIRROR_FOLDER}`,
-      markdown: ""
+    const stored = m.notebook ? list.find((n) => n.id === m.notebook) : void 0;
+    if (stored) {
+      if (stored.closed) {
+        try {
+          await post("/api/notebook/openNotebook", { notebook: stored.id });
+        } catch {
+        }
+      }
+      return stored.id;
+    }
+    const byName = list.find((n) => n.name === MIRROR_NOTEBOOK);
+    if (byName) {
+      m.notebook = byName.id;
+      await this.plugin.store.persist();
+      if (byName.closed) {
+        try {
+          await post("/api/notebook/openNotebook", { notebook: byName.id });
+        } catch {
+        }
+      }
+      return byName.id;
+    }
+    try {
+      const created = await post("/api/notebook/createNotebook", { name: MIRROR_NOTEBOOK });
+      const id = ((_a = created == null ? void 0 : created.notebook) == null ? void 0 : _a.id) || "";
+      if (id) {
+        m.notebook = id;
+        await this.plugin.store.persist();
+      }
+      return id;
+    } catch (e) {
+      console.warn("create mirror notebook failed:", e);
+      return "";
+    }
+  }
+  /** 在文档里插入原生数据库块（data-type="NodeAttributeView" 才会生成 av 块），返回块 ID */
+  async insertCarrier(docID, avID) {
+    var _a, _b, _c;
+    const res = await post("/api/block/insertBlock", {
+      dataType: "dom",
+      parentID: docID,
+      data: `<div data-type="NodeAttributeView" data-av-id="${avID}"></div>`
     });
+    const id = ((_c = (_b = (_a = res == null ? void 0 : res[0]) == null ? void 0 : _a.doOperations) == null ? void 0 : _b[0]) == null ? void 0 : _c.id) || "";
+    return id || await this.avBlockOf(docID);
+  }
+  /** 早期版本插入的 html 块不会被编辑器渲染成数据库：换成原生 av 块 */
+  async ensureCarrier() {
+    const m = this.mirror;
+    if (!m.docID || !m.avID) return;
+    const type = m.blockID ? await this.carrierType(m.blockID) : "";
+    if (type === "av") return;
+    const existing = await this.avBlockOf(m.docID);
+    if (existing) {
+      if (m.blockID && m.blockID !== existing && type) {
+        try {
+          await post("/api/block/deleteBlock", { id: m.blockID });
+        } catch {
+        }
+      }
+      m.blockID = existing;
+      await this.plugin.store.persist();
+      return;
+    }
+    if (m.blockID && type) {
+      try {
+        await post("/api/block/deleteBlock", { id: m.blockID });
+      } catch {
+      }
+    }
+    const blockID = await this.insertCarrier(m.docID, m.avID);
+    if (!blockID) throw new Error("无法在镜像文档里插入数据库块");
+    m.blockID = blockID;
+    await this.plugin.store.persist();
+  }
+  async carrierType(blockID) {
+    var _a;
+    try {
+      const rows = await post("/api/query/sql", {
+        stmt: `SELECT type FROM blocks WHERE id = '${blockID.replace(/'/g, "''")}'`
+      });
+      return ((_a = rows == null ? void 0 : rows[0]) == null ? void 0 : _a.type) || "";
+    } catch {
+      return "";
+    }
+  }
+  async avBlockOf(docID) {
+    var _a;
+    try {
+      const rows = await post("/api/query/sql", {
+        stmt: `SELECT id FROM blocks WHERE root_id = '${docID.replace(/'/g, "''")}' AND type = 'av' ORDER BY created DESC LIMIT 1`
+      });
+      return ((_a = rows == null ? void 0 : rows[0]) == null ? void 0 : _a.id) || "";
+    } catch {
+      return "";
+    }
   }
   /** 确保列存在（换设备/数据恢复后 keyID 可能丢失，按列名补齐；同时记录主键列 ID） */
   async ensureKeys(rendered) {
