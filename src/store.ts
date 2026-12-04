@@ -19,9 +19,10 @@ export const defaultConfig = (): DuckConfig => ({
  * 入参是同步来的原始配置；旧字段由调用方从合并后的配置里删掉，避免再被写回同步文件。
  */
 function normalizeAccounts(raw: any): DuckAccount[] {
+  // 旧版关闭 Token 同步时同步文件里的 token 是空的，所以看 username 判断是否配置过账号
   const list = Array.isArray(raw?.accounts)
     ? raw.accounts
-    : raw?.token
+    : raw?.username
       ? [{ username: raw.username, token: raw.token }]
       : [];
   const byName = new Map<string, DuckAccount>();
@@ -105,7 +106,10 @@ export class DuckStore {
     delete (cfg as any).token;
     // syncToken=false 时同步文件里的 token 是空的，真正的 token 只在本机镜像里
     if (!cfg.syncToken) {
-      const localTokens = new Map(((mirror.accounts as DuckAccount[]) || []).map((a) => [a.username, a.token]));
+      const localAccounts: DuckAccount[] = Array.isArray(mirror.accounts) ? mirror.accounts : [];
+      const localTokens = new Map(localAccounts.map((a) => [a.username, a.token]));
+      // 0.2.0 的镜像把 Token 存在顶层 token 字段，属于同步配置里的那个 username
+      if (raw.username && mirror.token && !localTokens.has(raw.username)) localTokens.set(raw.username, mirror.token);
       cfg.accounts = cfg.accounts.map((a) => ({ ...a, token: localTokens.get(a.username) || a.token }));
     }
     this.data.config = cfg;

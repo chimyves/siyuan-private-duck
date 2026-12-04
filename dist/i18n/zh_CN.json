@@ -42,7 +42,7 @@
   "needToken": "尚未登录，请先登录",
   "notLoggedIn": "未登录",
   "needLogin": "尚未登录 DuckDuckGo Email Protection",
-  "needLoginHint": "验证码会发到该 Duck 地址的转发邮箱；已有 Token 可在「插件设置」里粘贴。",
+  "needLoginHint": "验证码会发到该 Duck 地址的转发邮箱；已有 Token 可在登录窗口下半部分粘贴。",
   "loginHelp": "没收到邮件？看看垃圾邮件文件夹。还没有 Duck 地址？先用浏览器打开 duckduckgo.com/email 申请。",
   "loginExisting": "已登录：${accounts}。再登录其中某个账号会更新它的 Token。",
 

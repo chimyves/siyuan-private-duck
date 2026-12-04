@@ -42,7 +42,7 @@
   "needToken": "Not logged in yet — log in first",
   "notLoggedIn": "Not logged in",
   "needLogin": "Not logged in to DuckDuckGo Email Protection",
-  "needLoginHint": "The code is sent to this Duck address's forwarding inbox. If you already have a token, paste it in the plugin settings.",
+  "needLoginHint": "The code is sent to this Duck address's forwarding inbox. If you already have a token, paste it in the login window.",
   "loginHelp": "No email? Check your spam folder. No Duck address yet? Create one at duckduckgo.com/email in a browser first.",
   "loginExisting": "Logged in: ${accounts}. Logging in to one of them again refreshes its token.",
 

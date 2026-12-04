@@ -49,6 +49,8 @@ export default class PrivateDuckPlugin extends Plugin {
   // Setting.open() 每次打开都会重新创建控件，所以开关的引用在 createActionElement 里刷新
   private setSyncTokenInput!: HTMLInputElement;
   private setMirrorInput!: HTMLInputElement;
+  /** 设置窗口里的账号列表，每次打开设置时重建；设置开着时账号有增减或切换要原地刷新 */
+  private settingAccountsBox: HTMLElement | null = null;
   private searchKeyword = "";
   private filterMode: "all" | "active" | "inactive" | "trash" = "all";
   private searchTimer: any = null;
@@ -166,6 +168,7 @@ export default class PrivateDuckPlugin extends Plugin {
       direction: "row",
       createActionElement: () => {
         const box = document.createElement("div");
+        this.settingAccountsBox = box;
         this.renderAccountList(box);
         return box;
       },
@@ -250,26 +253,25 @@ export default class PrivateDuckPlugin extends Plugin {
         const use = document.createElement("button");
         use.className = "b3-button b3-button--outline";
         use.textContent = T(t, "accountUse", "设为当前");
-        use.addEventListener("click", () => this.switchAccount(a.username, () => this.renderAccountList(box)));
+        use.addEventListener("click", () => void this.switchAccount(a.username));
         row.append(use);
       }
       const remove = document.createElement("button");
       remove.className = "b3-button b3-button--outline";
       remove.textContent = T(t, "accountRemove", "移除");
-      remove.addEventListener("click", () => this.removeAccount(a.username, () => this.renderAccountList(box)));
+      remove.addEventListener("click", () => this.removeAccount(a.username));
       row.append(remove);
       box.append(row);
     }
   }
 
   /** 切换当前账号：头部和列表跟着换，之后的生成也走这个账号 */
-  private async switchAccount(username: string, done?: () => void): Promise<void> {
+  private async switchAccount(username: string): Promise<void> {
     await this.store.setActive(username);
     this.refreshAll();
-    done?.();
   }
 
-  private removeAccount(username: string, done?: () => void): void {
+  private removeAccount(username: string): void {
     const t = this.i18n;
     confirm(
       "🦆 Duck",
@@ -278,7 +280,6 @@ export default class PrivateDuckPlugin extends Plugin {
         await this.store.removeAccount(username);
         showMessage(`${T(t, "accountRemoved", "已移除账号")} ${username}`);
         this.refreshAll();
-        done?.();
       },
     );
   }
@@ -427,8 +428,10 @@ export default class PrivateDuckPlugin extends Plugin {
     this.refreshAll();
   }
 
-  /** 账号有增减、切换，或数据刚加载完：头部下拉、列表、统计一起刷新 */
+  /** 账号有增减、切换，或数据刚加载完：设置里的账号列表、头部下拉、列表、统计一起刷新 */
   private refreshAll(): void {
+    // 插件设置可能正开着（从它里面添加或移除账号）
+    if (this.settingAccountsBox) this.renderAccountList(this.settingAccountsBox);
     this.renderAccountPicker();
     this.renderList();
     this.refreshHeader();
@@ -766,7 +769,8 @@ export default class PrivateDuckPlugin extends Plugin {
       const { stats, accessToken } = await client.dashboard();
       // 等待期间用户可能已经切走了账号，这时不能再按旧账号的结果刷新头部
       if (this.store.activeAccount?.username !== account.username) return;
-      if (accessToken && accessToken !== account.token) {
+      // 服务端说这个 Token 属于别的账号：本地记录对不上，不拿它改写任何账号的 Token
+      if (accessToken && accessToken !== account.token && (!stats.username || stats.username === account.username)) {
         await this.store.update((d) => {
           const a = d.config.accounts.find((x) => x.username === account.username);
           if (a) a.token = accessToken;

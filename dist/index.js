@@ -132,7 +132,7 @@ const defaultConfig = () => ({
 });
 function normalizeAccounts(raw) {
   var _a;
-  const list = Array.isArray(raw == null ? void 0 : raw.accounts) ? raw.accounts : (raw == null ? void 0 : raw.token) ? [{ username: raw.username, token: raw.token }] : [];
+  const list = Array.isArray(raw == null ? void 0 : raw.accounts) ? raw.accounts : (raw == null ? void 0 : raw.username) ? [{ username: raw.username, token: raw.token }] : [];
   const byName = /* @__PURE__ */ new Map();
   for (const a of list) {
     if (!a || typeof a.username !== "string") continue;
@@ -194,7 +194,9 @@ class DuckStore {
     delete cfg.username;
     delete cfg.token;
     if (!cfg.syncToken) {
-      const localTokens = new Map((mirror.accounts || []).map((a) => [a.username, a.token]));
+      const localAccounts = Array.isArray(mirror.accounts) ? mirror.accounts : [];
+      const localTokens = new Map(localAccounts.map((a) => [a.username, a.token]));
+      if (raw.username && mirror.token && !localTokens.has(raw.username)) localTokens.set(raw.username, mirror.token);
       cfg.accounts = cfg.accounts.map((a) => ({ ...a, token: localTokens.get(a.username) || a.token }));
     }
     this.data.config = cfg;
@@ -680,6 +682,7 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     this.loginDialog = null;
     this.uiRoots = /* @__PURE__ */ new Set();
     this.canOpenTab = false;
+    this.settingAccountsBox = null;
     this.searchKeyword = "";
     this.filterMode = "all";
     this.searchTimer = null;
@@ -788,6 +791,7 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       direction: "row",
       createActionElement: () => {
         const box = document.createElement("div");
+        this.settingAccountsBox = box;
         this.renderAccountList(box);
         return box;
       }
@@ -866,24 +870,23 @@ class PrivateDuckPlugin extends siyuan.Plugin {
         const use = document.createElement("button");
         use.className = "b3-button b3-button--outline";
         use.textContent = T(t, "accountUse", "设为当前");
-        use.addEventListener("click", () => this.switchAccount(a.username, () => this.renderAccountList(box)));
+        use.addEventListener("click", () => void this.switchAccount(a.username));
         row.append(use);
       }
       const remove = document.createElement("button");
       remove.className = "b3-button b3-button--outline";
       remove.textContent = T(t, "accountRemove", "移除");
-      remove.addEventListener("click", () => this.removeAccount(a.username, () => this.renderAccountList(box)));
+      remove.addEventListener("click", () => this.removeAccount(a.username));
       row.append(remove);
       box.append(row);
     }
   }
   /** 切换当前账号：头部和列表跟着换，之后的生成也走这个账号 */
-  async switchAccount(username, done) {
+  async switchAccount(username) {
     await this.store.setActive(username);
     this.refreshAll();
-    done == null ? void 0 : done();
   }
-  removeAccount(username, done) {
+  removeAccount(username) {
     const t = this.i18n;
     siyuan.confirm(
       "🦆 Duck",
@@ -892,7 +895,6 @@ class PrivateDuckPlugin extends siyuan.Plugin {
         await this.store.removeAccount(username);
         siyuan.showMessage(`${T(t, "accountRemoved", "已移除账号")} ${username}`);
         this.refreshAll();
-        done == null ? void 0 : done();
       }
     );
   }
@@ -1017,8 +1019,9 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     this.uiRoots.add(root);
     this.refreshAll();
   }
-  /** 账号有增减、切换，或数据刚加载完：头部下拉、列表、统计一起刷新 */
+  /** 账号有增减、切换，或数据刚加载完：设置里的账号列表、头部下拉、列表、统计一起刷新 */
   refreshAll() {
+    if (this.settingAccountsBox) this.renderAccountList(this.settingAccountsBox);
     this.renderAccountPicker();
     this.renderList();
     this.refreshHeader();
@@ -1312,7 +1315,7 @@ class PrivateDuckPlugin extends siyuan.Plugin {
     try {
       const { stats, accessToken } = await client.dashboard();
       if (((_a = this.store.activeAccount) == null ? void 0 : _a.username) !== account.username) return;
-      if (accessToken && accessToken !== account.token) {
+      if (accessToken && accessToken !== account.token && (!stats.username || stats.username === account.username)) {
         await this.store.update((d) => {
           const a = d.config.accounts.find((x) => x.username === account.username);
           if (a) a.token = accessToken;
