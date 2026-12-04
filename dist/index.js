@@ -1460,11 +1460,12 @@ class PrivateDuckPlugin extends siyuan.Plugin {
       const { stats } = await client.dashboard();
       if (((_a = this.store.activeAccount) == null ? void 0 : _a.username) !== account.username) return;
       const labels = {
+        addresses_generated: T(this.i18n, "statGenerated", "已生成"),
         emails_forwarded: T(this.i18n, "statForwarded", "已转发"),
         emails_blocked: T(this.i18n, "statBlocked", "已拦截"),
         tracker_requests_blocked: T(this.i18n, "statTrackers", "追踪拦截")
       };
-      const parts = Object.entries(stats.counts).map(([k, v]) => `${labels[k] || k} ${v}`);
+      const parts = Object.entries(stats.counts).filter(([k]) => k in labels).map(([k, v]) => `${labels[k]} ${v}`);
       setHeader(parts.join(" · ") || T(this.i18n, "noStats", "无统计数据"));
     } catch (e) {
       if (((_b = this.store.activeAccount) == null ? void 0 : _b.username) === account.username) setHeader(`⚠️ ${this.errText(e)}`);

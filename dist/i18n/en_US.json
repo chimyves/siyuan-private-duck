@@ -78,6 +78,7 @@
   "footer": "${total} records",
   "footerMore": "Showing first ${n} of ${total}",
   "footerStorage": "Data syncs across devices with SiYuan sync",
+  "statGenerated": "Generated",
   "statForwarded": "Forwarded",
   "statBlocked": "Blocked",
   "statTrackers": "Trackers blocked",

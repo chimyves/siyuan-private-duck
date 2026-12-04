@@ -78,6 +78,7 @@
   "footer": "共 ${total} 条",
   "footerMore": "显示前 ${n} 条，共 ${total} 条",
   "footerStorage": "数据随思源同步多端同步",
+  "statGenerated": "已生成",
   "statForwarded": "已转发",
   "statBlocked": "已拦截",
   "statTrackers": "追踪拦截",
