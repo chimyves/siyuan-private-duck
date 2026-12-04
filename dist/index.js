@@ -374,6 +374,10 @@ const COL_DEFS = [
 ];
 const STATUS_ACTIVE = "启用";
 const STATUS_INACTIVE = "停用";
+const MIRROR_FOLDER = "🦆 Duck";
+const MIRROR_DOC_TITLE = "🦆 Duck 地址管理";
+const MIRROR_DOC_PATH = `/${MIRROR_FOLDER}/${MIRROR_DOC_TITLE}`;
+const LEGACY_DOC_PATH = `/${MIRROR_DOC_TITLE}`;
 class AvMirror {
   constructor(plugin) {
     this.syncing = false;
@@ -415,6 +419,7 @@ class AvMirror {
     const m = this.mirror;
     try {
       if (m.avID) {
+        if (m.docPath === LEGACY_DOC_PATH) await this.migrateIntoFolder();
         const rendered2 = await this.renderAv(m.avID, m.blockID);
         if (rendered2) {
           await this.ensureKeys(rendered2);
@@ -450,7 +455,7 @@ class AvMirror {
       siyuan.showMessage("没有可用笔记本，无法创建数据库镜像");
       return false;
     }
-    const docPath = "/🦆 Duck 地址管理";
+    const docPath = MIRROR_DOC_PATH;
     let docID = "";
     try {
       docID = await post("/api/filetree/createDocWithMd", {
@@ -503,10 +508,68 @@ class AvMirror {
       keys[def.field] = keyID;
     }
     const cfg = this.plugin.store.config;
-    cfg.mirror = { ...cfg.mirror, enabled: true, avID, docID, blockID, docPath, keys };
+    cfg.mirror.enabled = true;
+    cfg.mirror.avID = avID;
+    cfg.mirror.docID = docID;
+    cfg.mirror.blockID = blockID;
+    cfg.mirror.docPath = docPath;
+    cfg.mirror.keys = keys;
     await this.plugin.store.persist();
-    siyuan.showMessage("已创建思源数据库镜像（文档：🦆 Duck 地址管理）");
+    siyuan.showMessage("已创建思源数据库镜像（🦆 Duck 文件夹下的「🦆 Duck 地址管理」）");
     return true;
+  }
+  /** 0.3.2 及以前把镜像文档建在笔记本根目录：把它挪进 🦆 Duck 文件夹 */
+  async migrateIntoFolder() {
+    const m = this.mirror;
+    if (!m.docID) return;
+    try {
+      const hpath = await post("/api/filetree/getHPathByID", { id: m.docID });
+      if (hpath !== LEGACY_DOC_PATH) {
+        if (hpath) {
+          m.docPath = hpath;
+          await this.plugin.store.persist();
+        }
+        return;
+      }
+      const notebook = await this.notebookOfDoc(m.docID);
+      if (!notebook) return;
+      const folderID = await this.ensureFolderDoc(notebook);
+      if (!folderID) return;
+      await post("/api/filetree/moveDocs", { fromIDs: [m.docID], toID: folderID });
+      m.docPath = MIRROR_DOC_PATH;
+      await this.plugin.store.persist();
+      siyuan.showMessage("数据库镜像已移到「🦆 Duck」文件夹下");
+    } catch (e) {
+      console.warn("mirror folder migration failed, keeping the old location:", e);
+    }
+  }
+  /** 文档所在笔记本 */
+  async notebookOfDoc(docID) {
+    var _a;
+    try {
+      const rows = await post("/api/query/sql", {
+        stmt: `SELECT box FROM blocks WHERE id = '${docID.replace(/'/g, "''")}'`
+      });
+      return ((_a = rows == null ? void 0 : rows[0]) == null ? void 0 : _a.box) || "";
+    } catch {
+      return "";
+    }
+  }
+  /** 镜像文档的父文档（文档树里表现为文件夹）；已存在就复用，避免建出重名目录 */
+  async ensureFolderDoc(notebook) {
+    try {
+      const existing = await post("/api/filetree/getDocIdByHPath", {
+        notebook,
+        path: `/${MIRROR_FOLDER}`
+      });
+      if (existing) return existing;
+    } catch {
+    }
+    return post("/api/filetree/createDocWithMd", {
+      notebook,
+      path: `/${MIRROR_FOLDER}`,
+      markdown: ""
+    });
   }
   /** 确保列存在（换设备/数据恢复后 keyID 可能丢失，按列名补齐；同时记录主键列 ID） */
   async ensureKeys(rendered) {

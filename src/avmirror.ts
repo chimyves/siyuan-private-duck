@@ -30,6 +30,13 @@ const COL_DEFS: Array<{ name: string; type: string; field: "account" | "notes" |
 const STATUS_ACTIVE = "启用";
 const STATUS_INACTIVE = "停用";
 
+/** 镜像文档统一放在这个父文档（文档树里表现为文件夹）下，避免直接散落在笔记本根目录 */
+const MIRROR_FOLDER = "🦆 Duck";
+const MIRROR_DOC_TITLE = "🦆 Duck 地址管理";
+const MIRROR_DOC_PATH = `/${MIRROR_FOLDER}/${MIRROR_DOC_TITLE}`;
+/** 0.3.2 及以前把镜像文档直接建在笔记本根目录 */
+const LEGACY_DOC_PATH = `/${MIRROR_DOC_TITLE}`;
+
 export class AvMirror {
   private plugin: any;
   private syncing = false;
@@ -74,6 +81,8 @@ export class AvMirror {
     const m = this.mirror;
     try {
       if (m.avID) {
+        // 0.3.2 及以前镜像文档建在笔记本根目录，升级后挪进 🦆 Duck 文件夹
+        if (m.docPath === LEGACY_DOC_PATH) await this.migrateIntoFolder();
         const rendered = await this.renderAv(m.avID, m.blockID);
         if (rendered) {
           await this.ensureKeys(rendered);
@@ -112,8 +121,8 @@ export class AvMirror {
       showMessage("没有可用笔记本，无法创建数据库镜像");
       return false;
     }
-    // 2. 创建承载文档（已存在则按路径复用，保证部分失败后可恢复）
-    const docPath = "/🦆 Duck 地址管理";
+    // 2. 创建承载文档：放在 🦆 Duck 父文档下（父文档不存在时内核会一并创建）
+    const docPath = MIRROR_DOC_PATH;
     let docID: string = "";
     try {
       docID = await post("/api/filetree/createDocWithMd", {
@@ -169,10 +178,73 @@ export class AvMirror {
       keys[def.field] = keyID;
     }
     const cfg = this.plugin.store.config;
-    cfg.mirror = { ...cfg.mirror, enabled: true, avID, docID, blockID, docPath, keys };
+    // 原地更新：sync() 在 ensure() 之前就取了这个对象的引用，替换成新对象会让它读到旧的 keys
+    cfg.mirror.enabled = true;
+    cfg.mirror.avID = avID;
+    cfg.mirror.docID = docID;
+    cfg.mirror.blockID = blockID;
+    cfg.mirror.docPath = docPath;
+    cfg.mirror.keys = keys;
     await this.plugin.store.persist();
-    showMessage("已创建思源数据库镜像（文档：🦆 Duck 地址管理）");
+    showMessage("已创建思源数据库镜像（🦆 Duck 文件夹下的「🦆 Duck 地址管理」）");
     return true;
+  }
+
+  /** 0.3.2 及以前把镜像文档建在笔记本根目录：把它挪进 🦆 Duck 文件夹 */
+  private async migrateIntoFolder(): Promise<void> {
+    const m = this.mirror;
+    if (!m.docID) return;
+    try {
+      // 用户可能已经手动挪过：只处理仍在旧位置的文档，别覆盖他的整理
+      const hpath = await post<string>("/api/filetree/getHPathByID", { id: m.docID });
+      if (hpath !== LEGACY_DOC_PATH) {
+        if (hpath) {
+          m.docPath = hpath;
+          await this.plugin.store.persist();
+        }
+        return;
+      }
+      const notebook = await this.notebookOfDoc(m.docID);
+      if (!notebook) return;
+      const folderID = await this.ensureFolderDoc(notebook);
+      if (!folderID) return;
+      await post("/api/filetree/moveDocs", { fromIDs: [m.docID], toID: folderID });
+      m.docPath = MIRROR_DOC_PATH;
+      await this.plugin.store.persist();
+      showMessage("数据库镜像已移到「🦆 Duck」文件夹下");
+    } catch (e) {
+      console.warn("mirror folder migration failed, keeping the old location:", e);
+    }
+  }
+
+  /** 文档所在笔记本 */
+  private async notebookOfDoc(docID: string): Promise<string> {
+    try {
+      const rows = await post<any[]>("/api/query/sql", {
+        stmt: `SELECT box FROM blocks WHERE id = '${docID.replace(/'/g, "''")}'`,
+      });
+      return rows?.[0]?.box || "";
+    } catch {
+      return "";
+    }
+  }
+
+  /** 镜像文档的父文档（文档树里表现为文件夹）；已存在就复用，避免建出重名目录 */
+  private async ensureFolderDoc(notebook: string): Promise<string> {
+    try {
+      const existing = await post<string>("/api/filetree/getDocIdByHPath", {
+        notebook,
+        path: `/${MIRROR_FOLDER}`,
+      });
+      if (existing) return existing;
+    } catch {
+      /* 没有就新建 */
+    }
+    return post<string>("/api/filetree/createDocWithMd", {
+      notebook,
+      path: `/${MIRROR_FOLDER}`,
+      markdown: "",
+    });
   }
 
   /** 确保列存在（换设备/数据恢复后 keyID 可能丢失，按列名补齐；同时记录主键列 ID） */
