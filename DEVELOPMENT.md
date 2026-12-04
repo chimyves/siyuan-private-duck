@@ -29,7 +29,7 @@ npm run dev       # watch 模式
 
 ## 发布
 
-1. 提高版本号：`npm version <版本> --no-git-tag-version`，并同步 `plugin.json` 的 `version`
+1. 提高版本号：`npm version <版本> --no-git-tag-version`，并把 `plugin.json` 的 `version` 改成同一个值（只改这一行；用脚本整份重写会把数组展开，产生无意义的 diff）
 2. `npm run build`
 3. 把 `dist/` 里的文件打成 `package.zip`：文件直接在 zip 根目录，路径分隔符必须是 `/`。Windows 上别用 PowerShell 的 `Compress-Archive` / `ZipFile.CreateFromDirectory`（会写成反斜杠），用 Python `zipfile` 打
 4. 建一个与版本号一致的 Release，把 `package.zip` 作为资产上传。集市按仓库的 Latest Release 取包，更新时必须提高版本号
