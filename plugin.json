@@ -2,10 +2,18 @@
   "name": "siyuan-private-duck",
   "author": "chimyves",
   "url": "https://github.com/chimyves/siyuan-private-duck",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "minAppVersion": "3.8.10",
-  "backends": ["all"],
-  "frontends": ["desktop", "mobile", "browser-desktop", "browser-mobile", "desktop-window"],
+  "backends": [
+    "all"
+  ],
+  "frontends": [
+    "desktop",
+    "mobile",
+    "browser-desktop",
+    "browser-mobile",
+    "desktop-window"
+  ],
   "displayName": {
     "default": "Private Duck Address Manager",
     "zh_CN": "Private Duck 地址管家"
@@ -23,5 +31,11 @@
     "patreon": "",
     "github": "https://github.com/chimyves/siyuan-private-duck"
   },
-  "keywords": ["duckduckgo", "duck.com", "email", "alias", "邮箱别名"]
+  "keywords": [
+    "duckduckgo",
+    "duck.com",
+    "email",
+    "alias",
+    "邮箱别名"
+  ]
 }

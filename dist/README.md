@@ -41,8 +41,8 @@
 
 ## 安装
 
-1. 把 `dist` 目录的内容复制到 `工作空间/data/plugins/siyuan-private-duck/`（保持 `index.js` 在该目录下）
-2. 重启思源，设置 → 集市 → 已下载 → 启用「Private Duck 地址管家」
+1. **从集市安装**（推荐）：设置 → 集市 → 插件，搜索「Private Duck」，点安装
+2. **手动安装**：把 `dist` 目录的内容复制到 `工作空间/data/plugins/siyuan-private-duck/`（保持 `index.js` 在该目录下），重启思源，在 集市 → 已下载 里启用
 3. 首次使用：点左侧边栏的鸭子图标，在面板里选「邮箱验证码登录」；已经有 access_token 的话，在登录窗口下半部分粘贴后点「保存」
 
 ## 命令
@@ -87,25 +87,4 @@ curl -X POST http://127.0.0.1:6806/api/network/forwardProxy \
 
 ## 开发
 
-```bash
-npm install
-npm run build     # 产出 dist/
-npm run dev       # watch 模式
-```
-
-目录：`src/api.ts`（DDG API，经内核 forwardProxy）、`src/store.ts`（合并存储）、`src/avmirror.ts`（思源数据库镜像）、`src/icon.ts`（Dock 图标）、`src/index.ts`（设置、面板与插件入口）。
-
-### 几个容易踩的框架约定（思源 3.8.12）
-
-- **Dock 的 `icon` 必须是不带 `#` 的裸 id**（如 `iconSpdDuck`）：思源在 `Tab.ts` 里自行拼接 `xlink:href="#${icon}"`，带 `#` 会变成 `##…` 而显示空白
-- **Dock 图标会被存进布局**：保存布局时思源取 Dock 栏 `<use>` 的 `href` 去掉首字符写入 `conf.json`（`dockToJSON`），之后每次启动都按存下来的值渲染，改插件配置不会生效。所以改动图标 id 后，要在 `onLayoutReady` 里修正已存在的 `<use>` 再 `saveLayout()`，见 `repairDockIcon`
-- **注册必须放在 `onload` 的同步部分**：布局构建不会等待异步的 `onload`，`setting`、命令、Dock 的注册放到 `await` 之后会成为迟到注册
-- **设置按钮**只在 `hasPluginSetting(plugin)` 为真时出现，即插件实例有 `setting` 对象或重写了 `openSetting`：按官方方式 `this.setting = new Setting(...)` 并用 `addItem` 添加设置项即可，不要自己起名（如 `openSettings`）
-- **集市卡片按钮**：心形赞助按钮取决于内核算出的 `preferredFunding`（`plugin.json` 的 `funding`，依次取 openCollective / patreon / github / custom，是完整 URL 就原样使用）；星形评分按钮取决于思源评分后端是否把该包列入 `eligiblePackageNames`，即是否已上架集市
-- **自定义页签**：`addTab({type, init, destroy})` 注册模型，`openTab({app, custom: {id: 插件名+type, icon, title, data}})` 打开；已有同类型且 `data` 相同的页签时直接切过去，页签随布局保存、重启后框架会带着保存的 `data` 重新调用 `init`。移动端构建里 `addTab` 返回 `undefined`，可据此判断能否用页签。界面容器的登记与摘除要在 `init` / `destroy` 里显式成对处理，不要靠 `isConnected` 推断
-- **Dock 面板很窄**（默认 280–300px，可拖宽）：为它单独做紧凑布局，完整界面放到页签或弹窗里
-- **Dock 面板的真实结构**（`dock/index.ts` → `Tab` → `dock/Custom.ts`）：插件 Dock 是一个没有标题栏的页签，交给 `init` 的根节点就是 `tab.panelElement`，自带 `fn__flex-1`，框架还会加上 `sy<插件名+type>` 和 `dockPanel`；它的父级 `.layout-tab-container` 是**行向** flex。给根节点写 `display:flex; flex-direction:column; height:100%; overflow:hidden`，让列表区自己滚动。用无头浏览器截图验证时，脚手架要照这条链路搭，否则量出来的高度是错的
-- **`size.height` 不等于面板高度**：左侧 Dock 单独打开时占满整列高度；只有和别的面板上下分栏、或被拖到底部 Dock 时才用 `size.height`。`.layout__dockresize` 对左右栏只调宽度。所以紧凑布局要按「又窄又长」和「约 200px 高」两种情况都验一遍
-- **Dock 图标可以是彩色的**：思源只在 `<svg>` 上设颜色（基础样式 `svg {fill: currentColor}`，`.dock__item` 再给它 `color`），所以 `<symbol>` 里给路径写死 `fill` 就是固定颜色，不会跟着主题文字色变；选中态靠思源给图标的底色区分
-- **对话框内容要自己包 `.b3-dialog__content`**：`Dialog` 把 `content` 放进 `.b3-dialog__body`，它只有 `overflow:auto; flex:1`，没有内边距；`.b3-dialog__content` 才有 `padding: 16px`，同时带 `word-break: break-all`（不想让英文单词从中间断开要自己覆盖）
-- **`.b3-label` 是设置行的样式**（`padding: 16px 24px` 加下边框），别拿来当普通标签，否则文字会比旁边的输入框缩进一截
+想了解实现、参与开发或自行构建，见 [DEVELOPMENT.md](https://github.com/chimyves/siyuan-private-duck/blob/main/DEVELOPMENT.md)。
